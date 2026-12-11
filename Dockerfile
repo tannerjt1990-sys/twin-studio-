@@ -18,5 +18,4 @@ RUN useradd --system --uid 10001 studio && install -d -o studio -g studio -m 700
 USER studio
 ENV TWNN_DATA=/app/data
 EXPOSE 3000
-VOLUME ["/app/data"]
 CMD ["sh", "-c", "exec uvicorn backend.app:app --host 0.0.0.0 --port \"${PORT:-3000}\""]
