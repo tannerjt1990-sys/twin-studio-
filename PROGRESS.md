@@ -44,3 +44,11 @@ Set `TWNN_TEST_URL` to test a different listening address. The script prints the
 
 - `51fbb0a` — Private recording, CPU production, mix and export.
 - `20e0bff` — Docker packaging, provider adapters and verified mobile browser workflows.
+
+## Railway and Supabase deployment preparation
+
+- Published the source and Railway configuration to the owner's GitHub repository while preserving its initial README and history.
+- Built and ran the Docker image with Railway's injected-port configuration. The health check answered on the configured port, the studio rejected unauthenticated access, and a request with the studio login loaded the frontend.
+- The local authenticated API accepted an upload, produced 48 kHz 24-bit PCM audio, served the master, and deleted the project.
+- The storage adapter passed upload, byte-for-byte restore and project removal against Boto3 protocol stubs. Live bucket verification remains pending an active Supabase project and storage credentials.
+- Live Railway deployment remains pending owner authorization and selection of the Railway project.

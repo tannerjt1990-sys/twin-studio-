@@ -217,9 +217,10 @@ def delete(request: Request, project: UUID):
     with lock_for(project):
         _, directory = load(request, project)
         storage.remove(directory)
+        if directory.exists():
+            shutil.rmtree(directory)
         with connect() as db:
             db.execute("DELETE FROM projects WHERE id=?", (str(project),))
-        shutil.rmtree(directory, ignore_errors=True)
 
 
 @app.post("/api/projects/{project}/source/{kind}")
