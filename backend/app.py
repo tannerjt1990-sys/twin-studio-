@@ -343,10 +343,23 @@ def stem_paths(state: dict, directory: Path):
             for name, metadata in state["tracks"].items()}
 
 
-def render_mix(directory: Path, project: UUID, state: dict, channels: list[Channel], folder: Path):
+def update_job(job_id: str, **fields):
+    with jobs_lock:
+        jobs[job_id].update(fields)
+
+
+def report_stage(request: Request, stage: str):
+    job_id = getattr(request.state, "audio_job_id", None)
+    if job_id:
+        update_job(job_id, stage=stage)
+
+
+def render_mix(request: Request, directory: Path, project: UUID, state: dict, channels: list[Channel], folder: Path):
     mix, wav, mp3 = (folder / name for name in ("mix.tmp.wav", "master.wav", "master.mp3"))
     offsets = {name: track.get("offset", 0) for name, track in state["tracks"].items()}
+    report_stage(request, "mixing")
     MixingEngine().mix(stem_paths(state, directory), channels, mix, offsets)
+    report_stage(request, "mastering")
     reference = state["sources"].get("reference")
     target = -16.
     if reference:
@@ -354,7 +367,9 @@ def render_mix(directory: Path, project: UUID, state: dict, channels: list[Chann
         target = mastering.reference_target(ref)
     mastering.master(mix, wav, target)
     mix.unlink()
+    report_stage(request, "verifying")
     QualityControlEngine().verify(wav)
+    report_stage(request, "encoding")
     mastering.mp3(wav, mp3)
     prefix = f"/api/projects/{project}/media/{folder.name}"
     return {"master": info(wav, prefix), "mp3": f"{prefix}/master.mp3", "target_lufs": target}
@@ -369,11 +384,13 @@ def produce(request: Request, project: UUID, body: ProduceInput):
         vocal_ids = [track for track in vocal_ids if track in sources]
         if not vocal_ids:
             raise HTTPException(409, "Record or upload a vocal take first.")
+        report_stage(request, "analyzing")
         first = stored_media(directory, sources[vocal_ids[0]]["url"])
         first_analysis = analysis_engine.analyze(first)
         music = sources.get("instrumental", {}).get("music")
         if music:
             first_analysis.beat_bpm = music["bpm"]
+        report_stage(request, "planning")
         plan = Plan.model_validate(producer.plan(first_analysis, body.style, body.instruction))
         lead = Layer(track="lead", start=0, end=first_analysis.duration,
                      purpose="Process the recorded vocal while preserving the performance")
@@ -382,6 +399,7 @@ def produce(request: Request, project: UUID, body: ProduceInput):
         folder.mkdir()
         prefix = f"/api/projects/{project}/media/{folder.name}"
         try:
+            report_stage(request, "rendering")
             tracks = {}
             for track in vocal_ids:
                 vocal = stored_media(directory, sources[track]["url"])
@@ -398,7 +416,7 @@ def produce(request: Request, project: UUID, body: ProduceInput):
                 tracks["instrumental"] = info(output, prefix)
             channels = [Channel(track=track, gain=DEFAULT_GAIN.get(track, 1)) for track in tracks]
             state.update(tracks=tracks, style=body.style)
-            result = render_mix(directory, project, state, channels, folder)
+            result = render_mix(request, directory, project, state, channels, folder)
             version = dict(id=folder.name, style=body.style, plan=plan.model_dump(),
                            instruction=body.instruction, tracks=tracks, sources=sources.copy(),
                            lanes=state.get("lanes", []).copy(),
@@ -406,6 +424,7 @@ def produce(request: Request, project: UUID, body: ProduceInput):
             state["versions"].append(version)
             state["active"] = version
             memory.remember(request.state.owner, body.style)
+            report_stage(request, "saving")
             storage.persist(folder)
             return save(project, state)
         except Exception:
@@ -424,13 +443,14 @@ def remix(request: Request, project: UUID, body: MixInput):
         folder = directory / str(uuid4())
         folder.mkdir()
         try:
-            result = render_mix(directory, project, state, body.channels, folder)
+            result = render_mix(request, directory, project, state, body.channels, folder)
             version = {**state["active"], **result, "id": folder.name,
                        "sources": state["sources"].copy(),
                        "lanes": state.get("lanes", []).copy(),
                        "channels": [c.model_dump() for c in body.channels]}
             state["versions"].append(version)
             state["active"] = version
+            report_stage(request, "saving")
             storage.persist(folder)
             return save(project, state)
         except Exception:
@@ -439,17 +459,17 @@ def remix(request: Request, project: UUID, body: MixInput):
 
 
 def run_audio_job(job_id: str, operation, request: Request, project: UUID, body):
-    data = jobs[job_id]
+    request.state.audio_job_id = job_id
     try:
         operation(request, project, body)
-        data["status"] = "complete"
+        update_job(job_id, status="complete")
     except (ValueError, HTTPException, StorageError) as exc:
-        data.update(error=exc.detail if isinstance(exc, HTTPException) else str(exc), status="failed")
+        update_job(job_id, error=exc.detail if isinstance(exc, HTTPException) else str(exc), status="failed")
     except subprocess.TimeoutExpired:
-        data.update(error="Audio processing timed out. Try a shorter take.", status="failed")
+        update_job(job_id, error="Audio processing timed out. Try a shorter take.", status="failed")
     except Exception:
         app_logger.exception("Audio render job failed")
-        data.update(error="The audio render could not be completed.", status="failed")
+        update_job(job_id, error="The audio render could not be completed.", status="failed")
     finally:
         audio_job_slots.release()
 
@@ -474,12 +494,12 @@ def queue_mix(request: Request, project: UUID, body: MixInput):
 
 
 def generation_job(job_id: str, request_owner: str, project: UUID, body: GenerateInput, prior_beat):
-    data = jobs[job_id]
     try:
         import tempfile
 
         with tempfile.TemporaryDirectory(dir=DATA) as temp:
             raw = Path(temp) / "generated.wav"
+            update_job(job_id, stage="generating")
             arrangement.generate(body.style, body.description, raw)
             with lock_for(project), render_slots:
                 with connect() as db:
@@ -493,6 +513,7 @@ def generation_job(job_id: str, request_owner: str, project: UUID, body: Generat
                 folder = DATA / str(project) / str(uuid4())
                 folder.mkdir()
                 try:
+                    update_job(job_id, stage="importing")
                     raw.rename(folder / "original")
                     (folder / "original").chmod(0o400)
                     wav = folder / "source.wav"
@@ -502,15 +523,16 @@ def generation_job(job_id: str, request_owner: str, project: UUID, body: Generat
                     metadata.update(name="Generated instrumental", original_url=f"{prefix}/original")
                     state["sources"]["instrumental"] = metadata
                     state.update(active=None, tracks={})
+                    update_job(job_id, stage="saving")
                     storage.persist(folder)
                     save(project, state)
-                    data["status"] = "complete"
+                    update_job(job_id, status="complete")
                 except Exception:
                     discard_folder(folder)
                     raise
     except Exception as exc:
-        data["error"] = str(exc) if isinstance(exc, (ValueError, StorageError)) else "Generation could not be completed."
-        data["status"] = "failed"
+        update_job(job_id, status="failed", error=str(exc) if isinstance(exc, (ValueError, StorageError))
+                   else "Generation could not be completed.")
     finally:
         generation_slot.release()
 
@@ -534,18 +556,19 @@ def open_job(request: Request, project: UUID):
             oldest = next(key for key, value in jobs.items() if value["status"] != "running")
             jobs.pop(oldest)
         job_id = str(uuid4())
-        jobs[job_id] = {"owner": request.state.owner, "project": str(project), "status": "running"}
+        jobs[job_id] = {"owner": request.state.owner, "project": str(project), "status": "running", "stage": "queued"}
         return job_id
 
 
 @app.get("/api/projects/{project}/jobs/{job}")
 def job_status(request: Request, project: UUID, job: UUID):
-    data = jobs.get(str(job))
-    if not data or data["owner"] != request.state.owner or data["project"] != str(project):
-        raise HTTPException(404, "Processing job not found.")
-    status = data["status"]
+    with jobs_lock:
+        data = jobs.get(str(job))
+        if not data or data["owner"] != request.state.owner or data["project"] != str(project):
+            raise HTTPException(404, "Processing job not found.")
+        status, stage, error = data["status"], data["stage"], data.get("error")
     state, _ = load(request, project)
-    return {"status": status, "error": data.get("error"),
+    return {"status": status, "stage": stage, "error": error,
             "project": state if status == "complete" else None}
 
 

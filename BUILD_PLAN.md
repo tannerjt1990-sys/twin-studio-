@@ -6,9 +6,9 @@
 | 2 | CPU audio processing | FFmpeg and Rubber Band stems with validated track bounds, EQ, compression, delay, pitching and panning |
 | 3 | Mix, master, verify and export | Volume, mute and solo, reference loudness, decode validation, WAV and MP3 |
 | 4 | Analysis and executable production decisions | Phrase detection, duration, level and waveform analysis, optional beat tracking, local instruction parser, optional chat model adapter |
-| 5 | Vocal layers, arrangement and automation | Octaves, doubles, parallel fifth, phrase-end fills and a timestamped beat cut |
+| 5 | Vocal layers, arrangement and automation | Existing DSP primitives for layers and a timestamped beat cut. Artist-approved generated stems still need application integration. |
 | 6 | ACE-Step and music LM | Optional accompaniment adapter. Run Base and a verified music LM on an owner-authorized model host before accepting outputs |
-| 7 | End-to-end release | Cloud preview and Docker build, desktop browser automation at a mobile viewport, physical iPhone Safari sign-off pending |
+| 7 | End-to-end release | Railway Free deployment, Docker build and desktop browser automation at a mobile viewport. Physical iPhone Safari sign-off is pending. |
 
 ## Engine boundaries
 
@@ -82,4 +82,11 @@ The Commander j deployment can use the `twnn-studio-storage` Supabase Edge Funct
 
 ## User-added arrangement tracks
 
-Instrumental is the first lane. The artist adds vocal lanes from Verse 1, Verse 2, Verse 3, Hook, and Ad-libs. Recording uses the selected vocal lane and starts at the current playhead position. When a beat is imported, it plays through a separate monitor element while MediaRecorder captures the microphone. The mix uses each recording’s saved timeline position. Saved versions made before this change retain their original stems and remain available for playback or restore.
+Instrumental is the first lane. The artist adds vocal lanes from Verse 1, Verse 2, Verse 3, Hook, and Ad-libs. Recording uses the selected vocal lane and starts at the current playhead position. When a beat is imported, Web Audio monitors it while MediaRecorder captures the microphone. The mix uses each recording’s saved timeline position. Saved versions made before this change retain their original stems and remain available for playback or restore.
+
+
+## Parallel sprint
+
+The [shared engine contract](ENGINE_CONTRACT.md) assigns Codex the application and integration boundary and Claude the audio engines. `main` is the stable deployed line. Keep each agent’s changes on its own feature branch and agree on a contract change before either branch depends on it.
+
+The first shared checkpoint is an automatically produced vocal-and-beat mix through the running application. The CPU render and downloadable evidence are covered in [TEST_RESULTS.md](TEST_RESULTS.md). After that, integrate richer producer controls and artist-approved layers against the contract. Keep ACE-Step deployment opt-in until an actual free inference run passes. No additional spend is authorized.

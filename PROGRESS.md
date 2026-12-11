@@ -52,3 +52,11 @@ Set `TWNN_TEST_URL` to test a different listening address. The script prints the
 - The local authenticated API accepted an upload, produced 48 kHz 24-bit PCM audio, served the master, and deleted the project.
 - The storage adapter passed upload, byte-for-byte restore and project removal against Boto3 protocol stubs. Live bucket verification remains pending an active Supabase project and storage credentials.
 - Live Railway deployment remains pending owner authorization and selection of the Railway project.
+
+
+## Parallel sprint baseline
+
+- Railway Free is active. The existing deployment uses the CPU pipeline and the private Commander j storage bucket. The Codex integration branch has no production deployment.
+- Published [ENGINE_CONTRACT.md](ENGINE_CONTRACT.md) with the current callable interfaces, project and job payloads, branch ownership, and rules for making compatible changes.
+- Production, remix, and accompaniment jobs now report the current real stage. The mobile status label follows those updates. No audio-engine implementation was replaced.
+- Added a reproducible CPU render and GitHub Actions workflow for the public repository. See [TEST_RESULTS.md](TEST_RESULTS.md) for completed checks and remaining verification.

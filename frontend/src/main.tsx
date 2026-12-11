@@ -28,6 +28,19 @@ type Media = {url: string; peaks: number[]; duration: number; offset?: number; n
 type Channel = {track: string; gain: number; mute: boolean; solo: boolean}
 type Version = {id: string; style: Style; master: Media; mp3: string; channels: Channel[]; instruction: string}
 type Project = {id: string; title: string; style: Style; lanes?: TrackLane[]; sources: Record<string, Media>; tracks: Record<string, Media>; active: Version | null; versions: Version[]}
+const jobStageLabels: Record<string, string> = {
+  queued: 'Waiting for an audio worker…',
+  analyzing: 'Analyzing vocals…',
+  planning: 'Planning production…',
+  rendering: 'Processing tracks…',
+  mixing: 'Mixing tracks…',
+  mastering: 'Mastering your song…',
+  verifying: 'Checking the audio…',
+  encoding: 'Preparing WAV and MP3…',
+  saving: 'Saving your version…',
+  generating: 'Generating the instrumental…',
+  importing: 'Importing the generated audio…',
+}
 const LATENCY_KEY = 'twnn-recording-latency-ms'
 const HEADPHONES_KEY = 'twnn-headphones-notice'
 const clock = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`
@@ -335,10 +348,12 @@ function App() {
     const base = `/projects/${p.id}`
     const {job} = await api<{job:string}>(base+path,'POST',body)
     for (let i=0;i<210;i++) {
-      await new Promise(resolve => window.setTimeout(resolve,3000))
-      const status = await api<{status:string;error?:string;project?:Project}>(base+'/jobs/'+job)
+      if (i) await new Promise(resolve => window.setTimeout(resolve,3000))
+      const status = await api<{status:string;stage?:string;error?:string;project?:Project}>(base+'/jobs/'+job)
       if (status.status === 'failed') throw new Error(status.error || 'Audio processing failed.')
       if (status.project) return status.project
+      const label = status.stage && jobStageLabels[status.stage]
+      if (label) setBusy(label)
     }
     throw new Error('Processing is taking longer than expected. Check your project again soon.')
   }
@@ -460,7 +475,7 @@ function App() {
           }) }}><input aria-label="Project name" autoFocus required maxLength={80} value={name} onChange={e => setName(e.target.value)}/><button>Save</button></form>
           : <h1><button disabled={!!busy || recording} onClick={() => {setName(project?.title || 'Untitled Session'); setRename(true)}}>{project?.title || 'Untitled Session'} <ChevronDown size={19}/></button></h1>}
           <p>Capture a take. Make it yours.</p></div>
-          <span className="session-status"><span className="status-dot"/> {recording ? 'Recording' : busy || (project ? 'Saved' : 'Ready to record')}</span>
+          <span className="session-status" role="status"><span className="status-dot"/> {recording ? 'Recording' : busy || (project ? 'Saved' : 'Ready to record')}</span>
         </div>
 
         <div className="capture-panel" onDragOver={event => event.preventDefault()} onDrop={event => {
@@ -564,7 +579,7 @@ function App() {
             <p>{project?.sources.reference ? project.sources.reference.name : 'Choose audio you have permission to use. The master will use its measured loudness as a guide.'}</p>
             {available && <button className="subtle-button" disabled={!ready || !!busy || recording} onClick={() => void generate()}><Music2 size={14}/> Generate instrumental</button>}
           </details>
-          <button className="produce-button" disabled={!hasVocals || !!busy || recording} onClick={() => void produce()}><Sparkles size={18}/> {busy === 'Producing your song…' ? 'Producing…' : 'Produce My Song'}</button>
+          <button className="produce-button" disabled={!hasVocals || !!busy || recording} onClick={() => void produce()}><Sparkles size={18}/> Produce My Song</button>
           <p className="produce-note"><Headphones size={13}/>{hasVocals ? 'Your original takes are preserved.' : 'Record or upload a vocal to get started.'}</p>
         </div>
         <section className="versions"><h3><Clock3 size={16}/> Version history</h3>
