@@ -32,6 +32,10 @@ class SupabaseStorage:
                           connect_timeout=8, read_timeout=40, retries={"mode": "standard", "max_attempts": 2}),
         )
 
+    @property
+    def enabled(self) -> bool:
+        return self.client is not None
+
     def key(self, path: Path) -> str:
         return "studio/" + path.relative_to(self.data).as_posix()
 
@@ -86,3 +90,99 @@ class SupabaseStorage:
         except Exception as exc:
             raise StorageError("Could not read audio from private storage. Try again.") from exc
         return path
+
+
+class BrokerStorage(SupabaseStorage):
+    """A bucket-scoped broker issues short-lived URLs without sharing project keys."""
+
+    def __init__(self, data: Path, broker_url: str, token: str):
+        from urllib.parse import urlsplit
+
+        self.data = data
+        self.url = broker_url
+        self.token = token
+        broker = urlsplit(broker_url)
+        if broker.scheme != "https" or not broker.hostname or not token:
+            raise RuntimeError("Configure the HTTPS storage broker URL and its server token.")
+        self.host = broker.hostname
+
+    @property
+    def enabled(self) -> bool:
+        return True
+
+    def request(self, operation: str, path: Path):
+        import json
+        from urllib.request import Request, urlopen
+
+        data = json.dumps({"operation": operation, "key": self.key(path)}).encode()
+        request = Request(self.url, data=data, headers={"Authorization": f"Bearer {self.token}",
+                                                       "Content-Type": "application/json"})
+        with urlopen(request, timeout=30) as result:
+            return json.load(result)
+
+    def signed_url(self, operation: str, path: Path) -> str:
+        from urllib.parse import urlsplit
+
+        url = self.request(operation, path)["url"]
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.hostname != self.host or not parsed.path.startswith("/storage/v1/"):
+            raise ValueError("Unexpected signed storage URL.")
+        return url
+
+    def persist(self, folder: Path) -> None:
+        from urllib.request import Request, urlopen
+
+        try:
+            for path in sorted(folder.iterdir()):
+                if path.is_file():
+                    url = self.signed_url("upload", path)
+                    with path.open("rb") as source:
+                        request = Request(url, data=source, method="PUT",
+                                          headers={"Content-Length": str(path.stat().st_size),
+                                                   "Content-Type": "application/octet-stream"})
+                        with urlopen(request, timeout=90):
+                            pass
+        except Exception as exc:
+            raise StorageError("Could not save audio to private storage. Try again.") from exc
+
+    def remove(self, path: Path) -> None:
+        try:
+            self.request("remove", path)
+        except Exception as exc:
+            raise StorageError("Could not finish deleting audio from private storage. Try again.") from exc
+
+    def restore(self, path: Path) -> Path:
+        from tempfile import NamedTemporaryFile
+        from urllib.error import HTTPError
+        from urllib.request import urlopen
+        import shutil
+
+        if path.is_file():
+            return path
+        try:
+            url = self.signed_url("download", path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with urlopen(url, timeout=90) as source, NamedTemporaryFile(dir=path.parent, delete=False) as output:
+                temp = Path(output.name)
+                try:
+                    shutil.copyfileobj(source, output, length=1024 * 1024)
+                    output.close()
+                    if path.name == "original":
+                        temp.chmod(0o400)
+                    temp.replace(path)
+                finally:
+                    temp.unlink(missing_ok=True)
+        except HTTPError as exc:
+            if exc.code != 404:
+                raise StorageError("Could not read audio from private storage. Try again.") from exc
+        except Exception as exc:
+            raise StorageError("Could not read audio from private storage. Try again.") from exc
+        return path
+
+
+def configured_storage(data: Path) -> SupabaseStorage:
+    url = os.getenv("TWNN_STORAGE_BROKER_URL")
+    token = os.getenv("TWNN_STORAGE_BROKER_TOKEN")
+    if url or token:
+        return BrokerStorage(data, url or "", token or "")
+    return SupabaseStorage(data)

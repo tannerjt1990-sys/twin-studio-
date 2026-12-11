@@ -75,3 +75,7 @@ Create a Railway service from the `twin-studio-` GitHub repository. Railway buil
 The server writes original takes, stems and masters to the private bucket when configured. It serves audio through the existing project ownership checks and restores missing local audio from the bucket. The bucket is not a backup of the SQLite database. Existing local media is copied only when explicitly migrated or produced again. With no model server configured, the cloud app uses its CPU production presets.
 
 [Railway volumes](https://docs.railway.com/volumes) · [Supabase S3 credentials](https://supabase.com/docs/guides/storage/s3/authentication)
+
+### Bucket-scoped broker
+
+The Commander j deployment can use the `twnn-studio-storage` Supabase Edge Function instead of sharing project-wide S3 keys with Railway. Replace the digest placeholder in the function source at deployment with the SHA-256 digest of a random 32-byte base64url token. Store the original token as a sealed `TWNN_STORAGE_BROKER_TOKEN` and the function URL as `TWNN_STORAGE_BROKER_URL` in Railway. The function accepts only that bearer token, can access only the private studio bucket and studio media paths, and returns signed URLs for direct file transfers. The raw secret belongs only in Railway's server environment. Supabase Free's file-size and storage limits apply.

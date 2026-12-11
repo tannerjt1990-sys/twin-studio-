@@ -24,12 +24,12 @@ from .engines import (DEFAULT_GAIN, AudioAnalysisEngine, Channel, ExecutiveProdu
 
 from .music_analysis import LibrosaAnalysis
 from .providers import configured_arrangement, configured_producer
-from .storage import StorageError, SupabaseStorage
+from .storage import StorageError, configured_storage
 
 DATA = Path(os.getenv("TWNN_DATA", "data")).resolve()
 DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
 DB = DATA / "studio.sqlite3"
-storage = SupabaseStorage(DATA)
+storage = configured_storage(DATA)
 access_password = os.getenv("TWNN_ACCESS_PASSWORD")
 if os.getenv("RAILWAY_ENVIRONMENT_ID") and not access_password:
     raise RuntimeError("Set TWNN_ACCESS_PASSWORD in Railway before deploying the studio.")
@@ -180,7 +180,7 @@ def info(path: Path, prefix: str, *, instrumental=False):
 def health():
     return {"status": "ok", "producer": "local-rules" if isinstance(producer, ExecutiveProducerEngine) else "configured-model",
             "audio": "ffmpeg", "accompaniment": arrangement is not None,
-            "storage": "supabase" if storage.client else "local"}
+            "storage": "supabase" if storage.enabled else "local"}
 
 
 @app.get("/api/projects")
