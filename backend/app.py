@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -24,6 +24,7 @@ from .engines import (DEFAULT_GAIN, AudioAnalysisEngine, Channel, ExecutiveProdu
 
 from .music_analysis import LibrosaAnalysis
 from .providers import configured_arrangement, configured_producer
+from .sign_in import COOKIE, LIFETIME, has_access, issue_access, sign_in_page
 from .storage import StorageError, configured_storage
 
 DATA = Path(os.getenv("TWNN_DATA", "data")).resolve()
@@ -69,17 +70,20 @@ with connect() as db:
 
 @app.middleware("http")
 async def private_session(request: Request, call_next):
-    if expected_authorization and request.url.path != "/api/health":
-        supplied = request.headers.get("authorization", "").encode()
-        if not secrets.compare_digest(supplied, expected_authorization):
-            return JSONResponse({"detail": "Studio sign-in required."}, status_code=401,
-                                headers={"WWW-Authenticate": 'Basic realm="TWNN Studio", charset="UTF-8"',
-                                         "Cache-Control": "no-store"})
     token = request.cookies.get("twnn_session", "")
     fresh = len(token) != 64 or any(c not in "0123456789abcdef" for c in token)
     if fresh:
         token = secrets.token_hex(32)
+    request.state.session_token = token
     request.state.owner = hashlib.sha256(token.encode()).hexdigest()
+    if expected_authorization and request.url.path not in ("/api/health", "/sign-in"):
+        supplied = request.headers.get("authorization", "").encode()
+        browser_access = has_access(access_password, token, request.cookies.get(COOKIE, ""))
+        if not browser_access and not secrets.compare_digest(supplied, expected_authorization):
+            if request.url.path.startswith("/api/"):
+                return JSONResponse({"detail": "Studio sign-in required."}, status_code=401,
+                                    headers={"Cache-Control": "no-store"})
+            return RedirectResponse("/sign-in", status_code=303, headers={"Cache-Control": "no-store"})
     if request.url.path.startswith("/api"):
         site = request.headers.get("sec-fetch-site")
         if request.method not in ("GET", "HEAD") and site in ("cross-site", "same-site"):
@@ -91,6 +95,29 @@ async def private_session(request: Request, call_next):
                             max_age=31536000)
     if request.url.path.startswith("/api"):
         response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.get("/sign-in")
+def show_sign_in(request: Request):
+    if not access_password or has_access(access_password, request.state.session_token, request.cookies.get(COOKIE, "")):
+        return RedirectResponse("/", status_code=303)
+    return sign_in_page()
+
+
+@app.post("/sign-in")
+def submit_sign_in(request: Request, password: str = Form(default="", max_length=200)):
+    if not access_password:
+        return RedirectResponse("/", status_code=303)
+    if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        raise HTTPException(403, "Open the sign-in page directly.")
+    if not secrets.compare_digest(password.strip().encode(), access_password.encode()):
+        return sign_in_page(incorrect=True)
+    response = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+    response.set_cookie(COOKIE, issue_access(access_password, request.state.session_token),
+                        httponly=True, samesite="strict",
+                        secure=request.url.scheme == "https" or os.getenv("TWNN_SECURE_COOKIE") == "1",
+                        max_age=LIFETIME)
     return response
 
 
