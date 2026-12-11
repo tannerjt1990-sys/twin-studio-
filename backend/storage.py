@@ -1,5 +1,7 @@
 """Private media storage. SQLite and render scratch space stay on the studio volume."""
+import json
 import os
+import shutil
 from pathlib import Path
 
 
@@ -95,6 +97,9 @@ class SupabaseStorage:
 class BrokerStorage(SupabaseStorage):
     """A bucket-scoped broker issues short-lived URLs without sharing project keys."""
 
+    PART_SIZE = 24 * 1024 * 1024
+    MAX_PARTS = 32
+
     def __init__(self, data: Path, broker_url: str, token: str):
         from urllib.parse import urlsplit
 
@@ -111,7 +116,6 @@ class BrokerStorage(SupabaseStorage):
         return True
 
     def request(self, operation: str, path: Path):
-        import json
         from urllib.request import Request, urlopen
 
         data = json.dumps({"operation": operation, "key": self.key(path)}).encode()
@@ -129,19 +133,42 @@ class BrokerStorage(SupabaseStorage):
             raise ValueError("Unexpected signed storage URL.")
         return url
 
-    def persist(self, folder: Path) -> None:
+    def upload(self, path: Path, source, length: int) -> None:
         from urllib.request import Request, urlopen
 
+        url = self.signed_url("upload", path)
+        request = Request(url, data=source, method="PUT",
+                          headers={"Content-Length": str(length),
+                                   "Content-Type": "application/octet-stream"})
+        with urlopen(request, timeout=90):
+            pass
+
+    @staticmethod
+    def part_path(path: Path, index: int) -> Path:
+        return path.with_name(f"{path.name}.part-{index:03d}")
+
+    @staticmethod
+    def manifest_path(path: Path) -> Path:
+        return path.with_name(f"{path.name}.parts.json")
+
+    def persist(self, folder: Path) -> None:
         try:
             for path in sorted(folder.iterdir()):
-                if path.is_file():
-                    url = self.signed_url("upload", path)
-                    with path.open("rb") as source:
-                        request = Request(url, data=source, method="PUT",
-                                          headers={"Content-Length": str(path.stat().st_size),
-                                                   "Content-Type": "application/octet-stream"})
-                        with urlopen(request, timeout=90):
-                            pass
+                if not path.is_file():
+                    continue
+                size = path.stat().st_size
+                with path.open("rb") as source:
+                    if size <= self.PART_SIZE:
+                        self.upload(path, source, size)
+                        continue
+                    count = (size + self.PART_SIZE - 1) // self.PART_SIZE
+                    if count > self.MAX_PARTS:
+                        raise ValueError("Audio exceeds the supported storage size.")
+                    for index in range(count):
+                        part = source.read(self.PART_SIZE)
+                        self.upload(self.part_path(path, index), part, len(part))
+                    manifest = json.dumps({"parts": count, "size": size}).encode()
+                    self.upload(self.manifest_path(path), manifest, len(manifest))
         except Exception as exc:
             raise StorageError("Could not save audio to private storage. Try again.") from exc
 
@@ -151,30 +178,49 @@ class BrokerStorage(SupabaseStorage):
         except Exception as exc:
             raise StorageError("Could not finish deleting audio from private storage. Try again.") from exc
 
-    def restore(self, path: Path) -> Path:
-        from tempfile import NamedTemporaryFile
+    def download(self, path: Path, output) -> bool:
         from urllib.error import HTTPError
         from urllib.request import urlopen
-        import shutil
+
+        try:
+            with urlopen(self.signed_url("download", path), timeout=90) as source:
+                shutil.copyfileobj(source, output, length=1024 * 1024)
+        except HTTPError as exc:
+            if exc.code == 404:
+                return False
+            raise
+        return True
+
+    def restore(self, path: Path) -> Path:
+        from io import BytesIO
+        from tempfile import NamedTemporaryFile
 
         if path.is_file():
             return path
         try:
-            url = self.signed_url("download", path)
             path.parent.mkdir(parents=True, exist_ok=True)
-            with urlopen(url, timeout=90) as source, NamedTemporaryFile(dir=path.parent, delete=False) as output:
+            with NamedTemporaryFile(dir=path.parent, delete=False) as output:
                 temp = Path(output.name)
                 try:
-                    shutil.copyfileobj(source, output, length=1024 * 1024)
+                    if not self.download(path, output):
+                        manifest = BytesIO()
+                        if not self.download(self.manifest_path(path), manifest):
+                            return path
+                        data = json.loads(manifest.getvalue())
+                        count, size = data["parts"], data["size"]
+                        if not isinstance(count, int) or not 2 <= count <= self.MAX_PARTS:
+                            raise ValueError("Invalid audio part count.")
+                        for index in range(count):
+                            if not self.download(self.part_path(path, index), output):
+                                raise ValueError("Missing audio part.")
+                        if output.tell() != size:
+                            raise ValueError("Incomplete stored audio.")
                     output.close()
                     if path.name == "original":
                         temp.chmod(0o400)
                     temp.replace(path)
                 finally:
                     temp.unlink(missing_ok=True)
-        except HTTPError as exc:
-            if exc.code != 404:
-                raise StorageError("Could not read audio from private storage. Try again.") from exc
         except Exception as exc:
             raise StorageError("Could not read audio from private storage. Try again.") from exc
         return path

@@ -5,7 +5,7 @@ const encoder = new TextEncoder();
 const bucket = "twnn-studio";
 const uuid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
 const folder = new RegExp(`^studio/${uuid}(?:/${uuid})?$`);
-const object = new RegExp(`^studio/${uuid}/${uuid}/(?:original|(?:source|master|lead|highs|lows|doubles|harmonies|adlibs|instrumental)\\.wav|master\\.mp3)$`);
+const object = new RegExp(`^studio/${uuid}/${uuid}/(?:original|(?:source|master|lead|highs|lows|doubles|harmonies|adlibs|instrumental)\\.wav|master\\.mp3)(?:\\.part-[0-9]{3}|\\.parts\\.json)?$`);
 
 async function authorized(req: Request) {
   const token = req.headers.get("authorization") ?? "";
