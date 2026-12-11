@@ -79,3 +79,7 @@ The server writes original takes, stems and masters to the private bucket when c
 ### Bucket-scoped broker
 
 The Commander j deployment can use the `twnn-studio-storage` Supabase Edge Function instead of sharing project-wide S3 keys with Railway. Replace the digest placeholder in the function source at deployment with the SHA-256 digest of a random 32-byte base64url token. Store the original token as a sealed `TWNN_STORAGE_BROKER_TOKEN` and the function URL as `TWNN_STORAGE_BROKER_URL` in Railway. The function accepts only that bearer token, can access only the private studio bucket and studio media paths, and returns signed URLs for direct file transfers. The raw secret belongs only in Railway's server environment. Supabase Free's file-size and storage limits apply.
+
+## User-added arrangement tracks
+
+Instrumental is the first lane. The artist adds vocal lanes from Verse 1, Verse 2, Verse 3, Hook, and Ad-libs. Recording uses the selected vocal lane and starts at the current playhead position. When a beat is imported, it plays through a separate monitor element while MediaRecorder captures the microphone. The mix uses each recording’s saved timeline position. Saved versions made before this change retain their original stems and remain available for playback or restore.

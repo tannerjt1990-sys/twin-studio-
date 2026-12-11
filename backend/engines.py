@@ -5,12 +5,13 @@ import math
 import re
 import subprocess
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 RATE = 48000
 TrackId = Literal["lead", "highs", "lows", "doubles", "harmonies", "adlibs", "instrumental"]
+VocalTrackId = Annotated[str, Field(pattern=r"^vocal-[a-f0-9]{32}$")]
 TRACKS = ("lead", "highs", "lows", "doubles", "harmonies", "adlibs", "instrumental")
 Style = Literal["Clean", "Warm", "Atmospheric", "Punchy"]
 
@@ -207,7 +208,7 @@ class VocalProductionEngine:
 
 
 class Channel(BaseModel):
-    track: TrackId
+    track: TrackId | VocalTrackId
     gain: float = Field(ge=0, le=2)
     mute: bool = False
     solo: bool = False
@@ -217,17 +218,21 @@ DEFAULT_GAIN = dict(zip(TRACKS, (1, .12, .15, .24, .11, .19, .62)))
 
 
 class MixingEngine:
-    def mix(self, stems: dict[str, Path], channels: list[Channel], output: Path) -> None:
+    def mix(self, stems: dict[str, Path], channels: list[Channel], output: Path,
+            offsets: dict[str, float] | None = None) -> None:
         solo = any(c.solo for c in channels)
-        entries = [(stems[c.track], c.gain if not c.mute and (c.solo or not solo) else 0)
+        offsets = offsets or {}
+        entries = [(stems[c.track], c.gain if not c.mute and (c.solo or not solo) else 0,
+                    round(offsets.get(c.track, 0) * 1000))
                    for c in channels if c.track in stems]
         if not entries:
             raise ValueError("Add at least one audio track.")
         args = []
         filters = []
-        for index, (stem, gain) in enumerate(entries):
+        for index, (stem, gain, delay) in enumerate(entries):
             args.extend(["-i", stem])
-            filters.append(f"[{index}:a]volume={gain}[a{index}]")
+            shift = f",adelay={delay}:all=1" if delay else ""
+            filters.append(f"[{index}:a]volume={gain}{shift}[a{index}]")
         chain = "".join(f"[a{i}]" for i in range(len(entries)))
         filters.append(f"{chain}amix=inputs={len(entries)}:normalize=0:duration=longest")
         ffmpeg(*args, "-filter_complex", ";".join(filters), "-c:a", "pcm_f32le", output)

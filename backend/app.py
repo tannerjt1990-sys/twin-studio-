@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -19,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from .engines import (DEFAULT_GAIN, AudioAnalysisEngine, Channel, ExecutiveProducerEngine,
-                      MasteringEngine, MixingEngine, MusicalArrangementEngine, Plan,
+                      MasteringEngine, Layer, MixingEngine, MusicalArrangementEngine, Plan,
                       QualityControlEngine, RecordingEngine, Style, VocalProductionEngine)
 
 from .music_analysis import LibrosaAnalysis
@@ -148,8 +149,15 @@ class GenerateInput(BaseModel):
     description: str = Field(min_length=1, max_length=500)
 
 
+TrackRole = Literal["Verse 1", "Verse 2", "Verse 3", "Hook", "Ad-libs"]
+
+
+class TrackInput(BaseModel):
+    label: TrackRole
+
+
 class MixInput(BaseModel):
-    channels: list[Channel] = Field(min_length=1, max_length=7)
+    channels: list[Channel] = Field(min_length=1, max_length=18)
 
     @field_validator("channels")
     @classmethod
@@ -224,7 +232,7 @@ def create(request: Request, body: ProjectInput):
     uid = str(uuid4())
     (DATA / uid).mkdir(mode=0o700)
     state = {"id": uid, "title": body.title.strip() or "Untitled Session", "sources": {},
-             "tracks": {}, "versions": [], "active": None, "style": memory.get(request.state.owner)}
+             "tracks": {}, "lanes": [], "versions": [], "active": None, "style": memory.get(request.state.owner)}
     with connect() as db:
         db.execute("INSERT INTO projects(id,owner,state) VALUES (?,?,?)",
                    (uid, request.state.owner, json.dumps(state)))
@@ -250,11 +258,26 @@ def delete(request: Request, project: UUID):
             db.execute("DELETE FROM projects WHERE id=?", (str(project),))
 
 
+@app.post("/api/projects/{project}/tracks")
+def add_track(request: Request, project: UUID, body: TrackInput):
+    with lock_for(project):
+        state, _ = load(request, project)
+        lanes = state.setdefault("lanes", [])
+        if len(lanes) >= 16:
+            raise HTTPException(409, "This project already has 16 added tracks.")
+        lanes.append({"id": f"vocal-{uuid4().hex}", "label": body.label})
+        return save(project, state)
+
+
 @app.post("/api/projects/{project}/source/{kind}")
-def source(request: Request, project: UUID, kind: Literal["lead", "instrumental", "reference"],
-           file: UploadFile):
+def source(request: Request, project: UUID, kind: str, file: UploadFile,
+           offset: float = Form(default=0, ge=0, le=600)):
     with lock_for(project), render_slots:
         state, directory = load(request, project)
+        if kind not in {"lead", "instrumental", "reference"} and not any(
+            lane["id"] == kind for lane in state.get("lanes", [])
+        ):
+            raise HTTPException(404, "Track not found.")
         uid = str(uuid4())
         folder = directory / uid
         folder.mkdir()
@@ -271,6 +294,8 @@ def source(request: Request, project: UUID, kind: Literal["lead", "instrumental"
             wav = folder / "source.wav"
             RecordingEngine().ingest(raw, wav)
             metadata = info(wav, f"/api/projects/{project}/media/{uid}", instrumental=kind == "instrumental")
+            if kind not in {"instrumental", "reference"} and offset:
+                metadata["offset"] = offset
             metadata["name"] = (file.filename or "Recording")[:120]
             metadata["original_url"] = f"/api/projects/{project}/media/{uid}/original"
             state["sources"][kind] = metadata
@@ -302,7 +327,8 @@ def stem_paths(state: dict, directory: Path):
 
 def render_mix(directory: Path, project: UUID, state: dict, channels: list[Channel], folder: Path):
     mix, wav, mp3 = (folder / name for name in ("mix.tmp.wav", "master.wav", "master.mp3"))
-    MixingEngine().mix(stem_paths(state, directory), channels, mix)
+    offsets = {name: track.get("offset", 0) for name, track in state["tracks"].items()}
+    MixingEngine().mix(stem_paths(state, directory), channels, mix, offsets)
     reference = state["sources"].get("reference")
     target = -16.
     if reference:
@@ -321,38 +347,43 @@ def produce(request: Request, project: UUID, body: ProduceInput):
     with lock_for(project), render_slots:
         state, directory = load(request, project)
         sources = state["sources"]
-        if "lead" not in sources:
+        vocal_ids = ["lead", *(lane["id"] for lane in state.get("lanes", []))]
+        vocal_ids = [track for track in vocal_ids if track in sources]
+        if not vocal_ids:
             raise HTTPException(409, "Record or upload a vocal take first.")
-        vocal = stored_media(directory, sources["lead"]["url"])
-        analyzed = analysis_engine.analyze(vocal)
+        first = stored_media(directory, sources[vocal_ids[0]]["url"])
+        first_analysis = analysis_engine.analyze(first)
         music = sources.get("instrumental", {}).get("music")
         if music:
-            analyzed.beat_bpm = music["bpm"]
-        plan = Plan.model_validate(producer.plan(analyzed, body.style, body.instruction))
+            first_analysis.beat_bpm = music["bpm"]
+        plan = Plan.model_validate(producer.plan(first_analysis, body.style, body.instruction))
+        lead = Layer(track="lead", start=0, end=first_analysis.duration,
+                     purpose="Process the recorded vocal while preserving the performance")
+        plan = plan.model_copy(update={"layers": [lead]})
         folder = directory / str(uuid4())
         folder.mkdir()
         prefix = f"/api/projects/{project}/media/{folder.name}"
         try:
             tracks = {}
-            for layer in plan.layers:
-                if layer.end <= layer.start or layer.end > analyzed.duration + .02:
-                    raise ValueError("Producer returned an invalid layer range.")
-                if layer.track == "lead" and (layer.start or layer.pitch or layer.pan or layer.delay_ms
-                                               or layer.end < analyzed.duration - .02):
-                    raise ValueError("The producer attempted to alter the original lead performance.")
-                output = folder / f"{layer.track}.wav"
+            for track in vocal_ids:
+                vocal = stored_media(directory, sources[track]["url"])
+                analyzed = first_analysis if track == vocal_ids[0] else analysis_engine.analyze(vocal)
+                layer = Layer(track="lead", start=0, end=analyzed.duration, purpose=lead.purpose)
+                output = folder / f"{track}.wav"
                 VocalProductionEngine().render(vocal, output, plan, layer, analyzed)
-                tracks[layer.track] = info(output, prefix)
+                tracks[track] = info(output, prefix)
+                tracks[track]["offset"] = sources[track].get("offset", 0)
             if "instrumental" in sources:
                 instrumental = stored_media(directory, sources["instrumental"]["url"])
                 output = folder / "instrumental.wav"
                 MusicalArrangementEngine().arrange(instrumental, output, plan.beat_cut)
                 tracks["instrumental"] = info(output, prefix)
-            channels = [Channel(track=track, gain=DEFAULT_GAIN[track]) for track in tracks]
+            channels = [Channel(track=track, gain=DEFAULT_GAIN.get(track, 1)) for track in tracks]
             state.update(tracks=tracks, style=body.style)
             result = render_mix(directory, project, state, channels, folder)
             version = dict(id=folder.name, style=body.style, plan=plan.model_dump(),
                            instruction=body.instruction, tracks=tracks, sources=sources.copy(),
+                           lanes=state.get("lanes", []).copy(),
                            channels=[c.model_dump() for c in channels], **result)
             state["versions"].append(version)
             state["active"] = version
@@ -378,6 +409,7 @@ def remix(request: Request, project: UUID, body: MixInput):
             result = render_mix(directory, project, state, body.channels, folder)
             version = {**state["active"], **result, "id": folder.name,
                        "sources": state["sources"].copy(),
+                       "lanes": state.get("lanes", []).copy(),
                        "channels": [c.model_dump() for c in body.channels]}
             state["versions"].append(version)
             state["active"] = version
@@ -506,6 +538,9 @@ def restore(request: Request, project: UUID, version: UUID):
         selected = next((v for v in state["versions"] if v["id"] == str(version)), None)
         if not selected:
             raise HTTPException(404, "Version not found.")
+        lanes = {lane["id"]: lane for lane in state.get("lanes", [])}
+        lanes.update((lane["id"], lane) for lane in selected.get("lanes", []))
+        state["lanes"] = list(lanes.values())
         state.update(active=selected, tracks=selected["tracks"], style=selected["style"],
                      sources=selected["sources"])
         return save(project, state)
@@ -514,7 +549,7 @@ def restore(request: Request, project: UUID, version: UUID):
 @app.api_route("/api/projects/{project}/media/{folder}/{name}", methods=["GET", "HEAD"])
 def media(request: Request, project: UUID, folder: UUID, name: str, download: bool = False):
     if name not in {"original", "source.wav", "master.wav", "master.mp3",
-                    *(f"{track}.wav" for track in DEFAULT_GAIN)}:
+                    *(f"{track}.wav" for track in DEFAULT_GAIN)} and not re.fullmatch(r"vocal-[a-f0-9]{32}\.wav", name):
         raise HTTPException(404)
     with lock_for(project):
         _, directory = load(request, project)
