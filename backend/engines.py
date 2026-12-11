@@ -143,7 +143,7 @@ class ExecutiveProducerEngine:
         layers = [
             Layer(track="lead", start=0, end=analysis.duration, purpose="Preserve and clarify the take")
         ]
-        if not re.search(r"\b(lead only|no layers|solo vocal)\b", instruction):
+        if not re.search(r"\b(lead only|no layers|solo vocal|only the lead|just the lead|no backing vocals|remove all backing vocals)\b", instruction):
             settings = [
                 ("highs", 12, 23, -.5, "High octave texture"),
                 ("lows", -12, 31, .43, "Low octave texture"),

@@ -9,12 +9,14 @@ Implemented the CPU recording-to-export workflow and deployed it to the authenti
 | Check | Result |
 |---|---|
 | TypeScript and Vite production build | Passed |
-| Docker CPU build and smoke test | Passed image build with the Cloud CA supplied as a BuildKit secret, then passed the Chromium workflow against the running non-root container with FFmpeg 5.1.9. |
+| Docker CPU build and smoke test | Passed image build with the Cloud CA supplied as a BuildKit secret, then passed the Chromium workflow against the running non-root container with FFmpeg 5.1.9. The optional music image imported Librosa 0.11.0. |
 | Chromium, 390 × 844 viewport with touch and emulated microphone | Passed capture, beat and reference import, production, seven waveforms, before-and-after playback, mute, solo, gain, remix, WAV and MP3 downloads, session isolation, version restore, reload and deletion |
 | Playwright WebKit, 390 × 844 viewport with touch | Passed the same project, mixing and export flow using a real speech upload. This used Linux WebKit. |
 | Original source integrity | The original WAV downloaded after production compared byte-for-byte with its upload |
 | Actual production | Real speech plus a generated click track produced seven stems and a 12.0-second master. Librosa estimated 117.5 BPM for the 120 BPM click track. The validated plan used 64 ms and 128 ms echo taps, a 1–2 second beat cut and a measured reference target of −15.94 LUFS. |
 | Beat without rhythmic transients | The initial Librosa run raised a type error. Fixed the empty-beat case and passed both browser smoke runs with the same fixture. |
+| Qwen3 CPU planning | Official Qwen3-0.6B Q8 ran through llama.cpp b7100. A model-generated bright, dry, lead-only plan rendered a decodable 11.0-second master from the real speech fixture. |
+| Qwen3 effects-only edits | An early test dropped the preset layers when the instruction asked only for ambience and a beat cut. The planner now keeps those layers unless the instruction addresses them. Chromium and WebKit then passed the full workflow with Qwen3 enabled in the preview. |
 | Export inspection | FFprobe identified a stereo 48 kHz 24-bit PCM WAV and a 256 kbps MP3. The 14-second instrumental-only mix yielded a 14.000-second WAV and a 14.040-second MP3 with encoder padding. |
 | Privacy and deletion | Fresh browser sessions received HTTP 404 for another session’s export. Deleting the project removed it from the session and cleared the files from the live volume. |
 | Hosted preview | FastAPI served the production build on the configured owner-only HTTP portal. Physical iPhone verification is pending. |
@@ -34,10 +36,11 @@ Set `TWNN_TEST_URL` to test a different listening address. The script prints the
 ### Outstanding
 
 - Physical iPhone Safari permission, live microphone capture and Files export.
-- Qwen3 and ACE-Step Base inference with authorized artist audio. This Cloud machine has no available GPU or configured model service. The app uses the local instruction parser and imported instrumental workflow.
+- ACE-Step Base inference with authorized artist audio. This Cloud machine has no available GPU or configured ACE-Step service. Imported beats and the CPU workflow are available. Qwen3 needs further testing with the artist’s material and a wider range of creative instructions.
 - Lead pitch correction, key-aware harmony, accompaniment aligned to vocal timing, source separation, neural denoising and spectral reference mastering. Current harmony uses a fixed fifth and reference production matches loudness.
 - Listening sign-off with actual freestyles and singing. The current tests establish signal processing and playback using public speech and generated test signals.
 
 ### Git rollback points
 
 - `51fbb0a` — Private recording, CPU production, mix and export.
+- `20e0bff` — Docker packaging, provider adapters and verified mobile browser workflows.

@@ -48,7 +48,7 @@ Use an FFmpeg build with FFprobe, libmp3lame and the Rubber Band filter. The app
 
 | Environment variables | Service |
 |---|---|
-| `TWNN_PRODUCER_URL`, `TWNN_PRODUCER_MODEL`, optional `TWNN_PRODUCER_TOKEN` | Owner-hosted OpenAI-compatible chat server, URL ending in `/v1`. Qwen3 is a candidate. The server receives level and phrase metadata plus the artist’s instructions. |
+| `TWNN_PRODUCER_URL`, `TWNN_PRODUCER_MODEL`, optional `TWNN_PRODUCER_TOKEN` | Owner-hosted OpenAI-compatible chat server, URL ending in `/v1`. The Qwen3-0.6B Q8 checkpoint ran with llama.cpp b7100. The server receives level and phrase metadata plus the artist’s instructions. An empty instruction uses the selected preset’s local production plan. |
 | `TWNN_ACE_URL`, `TWNN_ACE_MODEL`, optional `TWNN_ACE_LM` and `TWNN_ACE_TOKEN` | Owner-hosted ACE-Step v1.5 HTTP service. Set the available Base model and music LM identifiers from the server. The adapter sends the accompaniment description and style. |
 
 Set `TWNN_MUSICAL_ANALYSIS=1` with Compose to install and enable optional Librosa tempo detection for imported instrumentals. For a host installation, first run `.venv/bin/pip install -r requirements-music.lock`. The estimated tempo sets delay subdivisions when a beat grid is detected.
@@ -58,6 +58,6 @@ The CPU studio runs on its own. Generation has its own worker and imports the re
 ## Release checks still required
 
 - Complete a microphone permission, recording, playback and export pass on a physical iPhone in Safari via HTTPS.
-- Run Qwen3 and ACE-Step Base with real authorized studio material on a suitable local or remote model host. Confirm plans, instrumental output, processing time and artist approval by listening.
+- Run ACE-Step Base with real authorized studio material on a suitable model host. Confirm accompaniment output, alignment, processing time and artist approval by listening. Verify Qwen3 planning across the artist’s creative instructions.
 - Verify musical quality on freestyle and sung material, including timing, harmonic fit, changes across sections and reference matching.
 - Expand the analysis for tempo, key, and pitch tracking before enabling lead pitch correction. Evaluate the remaining production libraries against the CPU outputs where they can improve quality.

@@ -1,14 +1,18 @@
 """Opt-in adapters for self-hosted model servers."""
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
+from typing import Literal
 from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .engines import Analysis, Plan, Style
+from pydantic import BaseModel, ConfigDict, Field
+
+from .engines import Analysis, ExecutiveProducerEngine, Plan, Style
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -37,21 +41,40 @@ class ModelServer:
             return json.load(response)
 
 
+class ProducerChoices(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    brightness: Literal["default", "dark", "bright"]
+    dynamics: Literal["default", "gentle", "punchy"]
+    space: Literal["default", "dry", "spacious"]
+    layers: list[Literal["highs", "lows", "doubles", "harmonies", "adlibs"]] | None = Field(max_length=5)
+
+
 class ChatProducer:
-    def __init__(self, server: ModelServer, model: str):
+    def __init__(self, server: ModelServer, model: str, defaults: ExecutiveProducerEngine):
         self.server = server
         self.model = model
+        self.defaults = defaults
 
     def plan(self, analysis: Analysis, style: Style, instruction: str) -> Plan:
+        defaults = self.defaults.plan(analysis, style, instruction)
+        if not instruction.strip():
+            return defaults
+        schema = ProducerChoices.model_json_schema()
         system = (
-            "Plan audio edits only. Preserve the complete lead from 0 to duration, pitch 0, pan 0, "
-            "delay 0. Durations use seconds. Choose optional quiet layers and beat cut, no rewritten "
-            "lyrics. Return only JSON matching this schema: " + json.dumps(Plan.model_json_schema())
+            "You are a recording engineer. Return JSON with four fields. "
+            "brightness is default, dark or bright. dynamics is default, gentle or punchy. "
+            "space is default, dry or spacious. layers is a list of optional textures from "
+            "highs, lows, doubles, harmonies and adlibs. For 'lead only', return an empty layers list. "
+            "When the artist gives no layer preference, set layers to null to retain the style defaults. "
+            "Use default when the artist gives no preference. Keep any requests to preserve a dry "
+            "vocal or avoid particular layers. Make no writing or performance changes."
         )
         try:
             result = self.server.json("/chat/completions", {
                 "model": self.model, "temperature": .2, "max_tokens": 2400,
                 "chat_template_kwargs": {"enable_thinking": False},
+                "response_format": {"type": "json_schema",
+                                    "json_schema": {"name": "production_plan", "schema": schema}},
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": json.dumps({
@@ -63,7 +86,21 @@ class ChatProducer:
             content = result["choices"][0]["message"]["content"].strip()
             if content.startswith("```"):
                 content = content.split("\n", 1)[1].rsplit("```", 1)[0]
-            return Plan.model_validate_json(content)
+            choices = ProducerChoices.model_validate_json(content)
+            layer_request = re.search(
+                r"\b(highs|lows|double[s]?|harmon(?:y|ies)|ad[- ]?libs?|layer[s]?|backing vocals?|lead only)\b",
+                instruction, re.IGNORECASE,
+            )
+            selected = choices.layers or None if layer_request else None
+            settings = defaults.model_dump()
+            settings.update(
+                presence_db={"default": defaults.presence_db, "dark": -3, "bright": 5}[choices.brightness],
+                compression={"default": defaults.compression, "gentle": 1.7, "punchy": 4.5}[choices.dynamics],
+                ambience={"default": defaults.ambience, "dry": 0, "spacious": .42}[choices.space],
+                layers=[layer.model_dump() for layer in defaults.layers
+                        if selected is None or layer.track == "lead" or layer.track in selected],
+            )
+            return Plan.model_validate(settings)
         except (URLError, ValueError, KeyError, IndexError, AttributeError, TimeoutError) as exc:
             raise ValueError("The configured producer returned no valid production plan.") from exc
 
@@ -104,11 +141,12 @@ class AceArrangement:
         raise ValueError("Accompaniment generation failed or timed out.")
 
 
-def configured_producer(fallback):
+def configured_producer(fallback: ExecutiveProducerEngine):
     url = os.getenv("TWNN_PRODUCER_URL")
     if not url:
         return fallback
-    return ChatProducer(ModelServer(url, os.getenv("TWNN_PRODUCER_TOKEN", "")), os.environ["TWNN_PRODUCER_MODEL"])
+    return ChatProducer(ModelServer(url, os.getenv("TWNN_PRODUCER_TOKEN", "")),
+                        os.environ["TWNN_PRODUCER_MODEL"], fallback)
 
 
 def configured_arrangement():
