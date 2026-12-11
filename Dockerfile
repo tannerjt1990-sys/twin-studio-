@@ -1,11 +1,13 @@
-FROM node:22-bookworm-slim AS ui
+ARG TWNN_NODE_IMAGE=node:22-bookworm-slim
+ARG TWNN_PYTHON_IMAGE=python:3.12-slim-bookworm
+FROM ${TWNN_NODE_IMAGE} AS ui
 WORKDIR /ui
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.12-slim-bookworm
+FROM ${TWNN_PYTHON_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.lock requirements-music.lock ./
