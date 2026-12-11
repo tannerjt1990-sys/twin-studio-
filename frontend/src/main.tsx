@@ -50,6 +50,8 @@ function App() {
   const [channels, setChannels] = useState(starterChannels)
   const [selected, setSelected] = useState('lead')
   const [mode, setMode] = useState<'Original'|'Produced'|'Track'>('Original')
+  const [available, setAvailable] = useState(false)
+  const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -67,6 +69,7 @@ function App() {
   const audio = useRef<HTMLAudioElement>(null)
   const vocalFile = useRef<HTMLInputElement>(null)
   const beatFile = useRef<HTMLInputElement>(null)
+  const referenceFile = useRef<HTMLInputElement>(null)
   const recorder = useRef<MediaRecorder | null>(null)
   const initial = useRef(false)
   const activeAction = useRef(false)
@@ -88,13 +91,14 @@ function App() {
   useEffect(() => {
     if (initial.current) return
     initial.current = true
+    api<{accompaniment: boolean}>('/health').then(data => setAvailable(data.accompaniment)).catch(() => undefined)
     api<{projects: Project[]; style: Style}>('/projects').then(data => {
       setProjects(data.projects)
       if (data.projects.length) {
         sync(data.projects[0])
         if (data.projects[0].active) setMode('Produced')
       } else setStyle(data.style)
-    }).catch(e => setError(e.message))
+    }).catch(e => setError(e.message)).finally(() => setReady(true))
   }, [])
   useEffect(() => {
     if (!recording) return
@@ -113,7 +117,7 @@ function App() {
   useEffect(() => () => recordingStream.current?.getTracks().forEach(track => track.stop()), [])
 
   async function task(label: string, run: () => Promise<void>) {
-    if (activeAction.current) return
+    if (activeAction.current || !ready) return
     activeAction.current = true
     setBusy(label)
     setError('')
@@ -132,14 +136,16 @@ function App() {
     return next
   }
 
-  async function upload(kind: 'lead'|'instrumental', blob: Blob, filename: string) {
-    await task(kind === 'lead' ? 'Importing vocal…' : 'Importing instrumental…', async () => {
+  async function upload(kind: 'lead'|'instrumental'|'reference', blob: Blob, filename: string) {
+    await task(kind === 'lead' ? 'Importing vocal…' : kind === 'reference' ? 'Importing reference…' : 'Importing instrumental…', async () => {
       const p = await getProject()
       const form = new FormData()
       form.append('file', blob, filename)
       sync(await api<Project>(`/projects/${p.id}/source/${kind}`, 'POST', form))
-      setMode(kind === 'lead' ? 'Original' : 'Track')
-      setSelected(kind)
+      if (kind !== 'reference') {
+        setMode(kind === 'lead' ? 'Original' : 'Track')
+        setSelected(kind)
+      }
     })
   }
 
@@ -181,15 +187,34 @@ function App() {
     })
   }
 
+  async function waitForJob(p: Project, path: string, body: object) {
+    const base = `/projects/${p.id}`
+    const {job} = await api<{job:string}>(base+path,'POST',body)
+    for (let i=0;i<210;i++) {
+      await new Promise(resolve => window.setTimeout(resolve,3000))
+      const status = await api<{status:string;error?:string;project?:Project}>(base+'/jobs/'+job)
+      if (status.status === 'failed') throw new Error(status.error || 'Audio processing failed.')
+      if (status.project) return status.project
+    }
+    throw new Error('Processing is taking longer than expected. Check your project again soon.')
+  }
+
   const produce = () => task('Producing your song…', async () => {
     if (!project) return
-    sync(await api<Project>(`/projects/${project.id}/produce`, 'POST', {style, instruction:prompt}))
+    sync(await waitForJob(project, '/jobs/produce', {style, instruction:prompt}))
     setMode('Produced')
+  })
+
+  const generate = () => task('Generating instrumental…', async () => {
+    const p = await getProject()
+    sync(await waitForJob(p, '/generate', {style,description:prompt.trim() || 'A modern hip-hop backing track for a freestyle.'}))
+    setSelected('instrumental')
+    setMode('Track')
   })
 
   const mix = () => task('Rendering mix…', async () => {
     if (!project) return
-    sync(await api<Project>(`/projects/${project.id}/mix`, 'POST', {
+    sync(await waitForJob(project, '/jobs/mix', {
       channels: channels.filter(c => project.tracks[c.track]),
     }))
     setMode('Produced')
@@ -241,13 +266,18 @@ function App() {
           <span className="session-status"><span className="status-dot"/> {recording ? 'Recording' : busy || (project ? 'Saved' : 'Ready to record')}</span>
         </div>
 
-        <div className="capture-panel">
+        <div className="capture-panel" onDragOver={event => event.preventDefault()} onDrop={event => {
+          event.preventDefault()
+          const file = event.dataTransfer.files[0]
+          if (file && !recording && !busy) void upload('lead',file,file.name)
+        }}>
           <div className="capture-copy"><div className="capture-mark"><Mic size={23}/></div><div><h2>{recording ? `Recording · ${clock(elapsed)}` : 'Record your freestyle'}</h2><p>Start with a vocal take or bring in your own audio.</p></div></div>
           <div className="capture-buttons">
-            <button className={`record-button ${recording ? 'is-recording' : ''}`} disabled={!!busy} onClick={() => void record()}>{recording ? <Square size={14} fill="currentColor"/> : <span className="record-dot"/>}{recording ? 'Stop recording' : 'Record'}</button>
-            <button className="subtle-button" disabled={recording || !!busy} onClick={() => vocalFile.current?.click()}><Upload size={16}/> Upload</button>
+            <button className={`record-button ${recording ? 'is-recording' : ''}`} disabled={!ready || !!busy} onClick={() => void record()}>{recording ? <Square size={14} fill="currentColor"/> : <span className="record-dot"/>}{recording ? 'Stop recording' : 'Record'}</button>
+            <button className="subtle-button" disabled={!ready || recording || !!busy} onClick={() => vocalFile.current?.click()}><Upload size={16}/> Upload</button>
           </div>
-          <div className="capture-decoration" aria-hidden="true">{Array.from({length:42}, (_, i) => <i key={i} style={{height: `${8+Math.abs(Math.sin(i*1.6)*Math.cos(i*.15))*80}px`}}/>)}</div>
+          {project?.sources.lead && <button className="producer-jump" onClick={() => document.getElementById('producer')?.scrollIntoView({behavior:'smooth',block:'start'})}><Sparkles size={14}/> Producer</button>}
+        <div className="capture-decoration" aria-hidden="true">{Array.from({length:42}, (_, i) => <i key={i} style={{height: `${8+Math.abs(Math.sin(i*1.6)*Math.cos(i*.15))*80}px`}}/>)}</div>
           <input ref={vocalFile} type="file" hidden accept="audio/*,.m4a,.wav,.mp3,.webm,.flac,.ogg" onChange={e => {const file=e.target.files?.[0]; if (file) void upload('lead',file,file.name);e.target.value=''}}/>
           <input ref={beatFile} type="file" hidden accept="audio/*,.m4a,.wav,.mp3,.webm,.flac,.ogg" onChange={e => {const file=e.target.files?.[0]; if (file) void upload('instrumental',file,file.name);e.target.value=''}}/>
         </div>
@@ -281,7 +311,11 @@ function App() {
                   const clip=media[id]
                   return <div className={`track-lane ${selected===id ? 'lane-selected' : ''}`} key={id}>
                     {clip ? <button className="clip" style={{width:`${Math.min(100, clip.duration/timelineDuration*100)}%`, '--track':color} as React.CSSProperties} onClick={() => {setSelected(id);setMode('Track')}} aria-label={`Select ${label} clip`}><span>{clip.name || label}</span><Wave peaks={clip.peaks} color={color}/></button>
-                      : id==='lead' ? <div className="empty-clip"><Mic size={13}/> Drop in a vocal take</div> : id==='instrumental' ? <button className="import-inline" disabled={!!busy || recording} onClick={() => beatFile.current?.click()}><Plus size={13}/> Add instrumental</button> : null}
+                      : id==='lead' ? <button className="empty-clip" disabled={!ready || recording || !!busy} onClick={() => vocalFile.current?.click()} onDragOver={event => event.preventDefault()} onDrop={event => {
+                        event.preventDefault()
+                        const file = event.dataTransfer.files[0]
+                        if (file && !recording && !busy) void upload('lead',file,file.name)
+                      }}><Mic size={13}/> Drop in a vocal take</button> : id==='instrumental' ? <button className="import-inline" disabled={!!busy || recording} onClick={() => beatFile.current?.click()}><Plus size={13}/> Add instrumental</button> : null}
                   </div>
                 })}
                 <div className="playhead" style={{left:`${position/timelineDuration*100}%`}}/>
@@ -299,7 +333,7 @@ function App() {
         <audio ref={audio} src={current?.url} preload="metadata" onTimeUpdate={e => setPosition(e.currentTarget.currentTime)} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}/>
       </section>
 
-      <aside className="producer">
+      <aside className="producer" id="producer">
         <div className="producer-title"><div className="producer-icon"><Sparkles size={21}/></div><div><h2>AI Producer</h2><p>Production controls</p></div></div>
         <div className="producer-body">
           <h3>Production style</h3>
@@ -307,6 +341,12 @@ function App() {
           <div className="section-rule"/>
           <label className="prompt-label" htmlFor="producer-prompt"><WandSparkles size={16}/> Producer instructions</label>
           <textarea id="producer-prompt" maxLength={800} value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="Try “make the vocal brighter” or “more reverb, no doubles”" disabled={!!busy}/>
+          <details className="producer-options"><summary>Reference & accompaniment</summary>
+            <button className="subtle-button" disabled={!ready || !!busy || recording} onClick={() => referenceFile.current?.click()}><Upload size={14}/> {project?.sources.reference ? 'Replace reference' : 'Import reference'}</button>
+            <input ref={referenceFile} type="file" hidden aria-label="Authorized reference recording" accept="audio/*,.m4a,.wav,.mp3,.flac" onChange={e => {const file=e.target.files?.[0]; if (file) void upload('reference',file,file.name); e.target.value=''}}/>
+            <p>{project?.sources.reference ? project.sources.reference.name : 'Choose audio you have permission to use. The master will use its measured loudness as a guide.'}</p>
+            {available && <button className="subtle-button" disabled={!ready || !!busy || recording} onClick={() => void generate()}><Music2 size={14}/> Generate instrumental</button>}
+          </details>
           <button className="produce-button" disabled={!project?.sources.lead || !!busy || recording} onClick={() => void produce()}><Sparkles size={18}/> {busy === 'Producing your song…' ? 'Producing…' : 'Produce My Song'}</button>
           <p className="produce-note"><Headphones size={13}/>{project?.sources.lead ? 'Your original take is preserved.' : 'Record or upload a vocal to get started.'}</p>
         </div>
@@ -314,6 +354,7 @@ function App() {
           {project?.versions.length ? <ul>{[...project.versions].reverse().map((version,i)=> <li key={version.id}><button disabled={!!busy || recording || version.id === active?.id} onClick={() => void task('Restoring version…', async () => {
             sync(await api<Project>(`/projects/${project.id}/restore/${version.id}`, 'POST'))
             setMode('Produced')
+            setPrompt(version.instruction)
           })}><span>{version.style} mix · v{project.versions.length-i}</span><small>{version.id===active?.id ? 'Active' : 'Restore'}</small></button></li>)}</ul> : <p>Produced mixes will appear here.</p>}
         </section>
       </aside>

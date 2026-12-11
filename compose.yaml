@@ -1,0 +1,23 @@
+services:
+  studio:
+    build:
+      context: .
+      args:
+        TWNN_INSTALL_MUSIC: ${TWNN_MUSICAL_ANALYSIS:-0}
+    environment:
+      TWNN_SECURE_COOKIE: ${TWNN_SECURE_COOKIE:-0}
+      TWNN_MUSICAL_ANALYSIS: ${TWNN_MUSICAL_ANALYSIS:-0}
+      TWNN_PRODUCER_URL: ${TWNN_PRODUCER_URL:-}
+      TWNN_PRODUCER_MODEL: ${TWNN_PRODUCER_MODEL:-}
+      TWNN_PRODUCER_TOKEN: ${TWNN_PRODUCER_TOKEN:-}
+      TWNN_ACE_URL: ${TWNN_ACE_URL:-}
+      TWNN_ACE_MODEL: ${TWNN_ACE_MODEL:-}
+      TWNN_ACE_LM: ${TWNN_ACE_LM:-}
+      TWNN_ACE_TOKEN: ${TWNN_ACE_TOKEN:-}
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - studio-data:/app/data
+    init: true
+volumes:
+  studio-data:

@@ -1,0 +1,63 @@
+# TWNN Studio build plan
+
+| Day | Dependency order | Current delivery |
+|---|---|---|
+| 1 | Private project storage, capture, ingest, playback | SQLite projects, immutable uploads, microphone and file ingest, audio playback and waveforms |
+| 2 | CPU audio processing | FFmpeg and Rubber Band stems with validated track bounds, EQ, compression, delay, pitching and panning |
+| 3 | Mix, master, verify and export | Volume, mute and solo, reference loudness, decode validation, WAV and MP3 |
+| 4 | Analysis and executable production decisions | Phrase detection, duration, level and waveform analysis, optional beat tracking, local instruction parser, optional chat model adapter |
+| 5 | Vocal layers, arrangement and automation | Octaves, doubles, parallel fifth, phrase-end fills and a timestamped beat cut |
+| 6 | ACE-Step and music LM | Optional accompaniment adapter. Run Base and a verified music LM on an owner-authorized model host before accepting outputs |
+| 7 | End-to-end release | Cloud preview and Docker build, desktop browser automation at a mobile viewport, physical iPhone Safari sign-off pending |
+
+## Engine boundaries
+
+| Engine | Implementation | Input and output |
+|---|---|---|
+| Recording | Browser MediaRecorder, FFmpeg ingest | Microphone container or upload → preserved bytes and playable PCM proxy |
+| Analysis | CPU waveform and level analysis, optional Librosa | PCM → peak envelope, level, duration, vocal activity and instrumental tempo |
+| Executive Producer | Local rules or configurable OpenAI-compatible endpoint | Analysis, style and artist instruction → validated production plan |
+| Arrangement | CPU beat processing and optional ACE-Step adapter | Imported or generated instrumental → instrumental stem, timed cut |
+| Vocal Production | FFmpeg and Rubber Band | Original vocal and plan → separate processed stems |
+| Mixing | FFmpeg | Stems and channel settings → floating-point premaster |
+| Mastering | FFmpeg | Premaster and optional loudness reference → 24-bit WAV and MP3 |
+| Quality Control | FFprobe and FFmpeg | Master → duration and complete decode check |
+| Musical Preference Memory | SQLite | Browser workspace → most recent successful style |
+
+## Run the studio
+
+```sh
+docker compose up --build
+```
+
+Compose binds the studio to loopback. For remote use, put it behind an authenticated HTTPS reverse proxy and set `TWNN_SECURE_COOKIE=1` in the Compose environment. The managed Cloud preview uses the owner’s authenticated preview portal. Run a single application process with a persistent data volume. The app uses SQLite, process-local jobs and locks, and a private browser session cookie. Use the same browser profile to reopen projects. Deleting a project removes source files, generated stems, masters and project history from the live volume. Manage infrastructure backups separately.
+
+To run without Docker:
+
+```sh
+python -m venv .venv
+.venv/bin/pip install -r requirements.lock
+npm --prefix frontend ci
+npm --prefix frontend run build
+.venv/bin/uvicorn backend.app:app --host 0.0.0.0 --port 3000
+```
+
+Use an FFmpeg build with FFprobe, libmp3lame and the Rubber Band filter. The app accepts takes up to 10 minutes and 100 MB.
+
+## Enable optional providers
+
+| Environment variables | Service |
+|---|---|
+| `TWNN_PRODUCER_URL`, `TWNN_PRODUCER_MODEL`, optional `TWNN_PRODUCER_TOKEN` | Owner-hosted OpenAI-compatible chat server, URL ending in `/v1`. Qwen3 is a candidate. The server receives level and phrase metadata plus the artist’s instructions. |
+| `TWNN_ACE_URL`, `TWNN_ACE_MODEL`, optional `TWNN_ACE_LM` and `TWNN_ACE_TOKEN` | Owner-hosted ACE-Step v1.5 HTTP service. Set the available Base model and music LM identifiers from the server. The adapter sends the accompaniment description and style. |
+
+Set `TWNN_MUSICAL_ANALYSIS=1` with Compose to install and enable optional Librosa tempo detection for imported instrumentals. For a host installation, first run `.venv/bin/pip install -r requirements-music.lock`. The estimated tempo sets delay subdivisions when a beat grid is detected.
+
+The CPU studio runs on its own. Generation has its own worker and imports the result as an instrumental source. The generation flow uses text conditioning. Tempo and key alignment to a freestyle require further implementation and verification.
+
+## Release checks still required
+
+- Complete a microphone permission, recording, playback and export pass on a physical iPhone in Safari via HTTPS.
+- Run Qwen3 and ACE-Step Base with real authorized studio material on a suitable local or remote model host. Confirm plans, instrumental output, processing time and artist approval by listening.
+- Verify musical quality on freestyle and sung material, including timing, harmonic fit, changes across sections and reference matching.
+- Expand the analysis for tempo, key, and pitch tracking before enabling lead pitch correction. Evaluate the remaining production libraries against the CPU outputs where they can improve quality.

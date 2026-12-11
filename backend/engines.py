@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Literal, Protocol
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 RATE = 48000
 TrackId = Literal["lead", "highs", "lows", "doubles", "harmonies", "adlibs", "instrumental"]
@@ -30,7 +30,9 @@ def ffmpeg(*args: str) -> bytes:
 
 class RecordingEngine:
     def ingest(self, source: Path, output: Path) -> None:
-        ffmpeg("-i", source, "-map", "0:a:0", "-vn", "-t", "601",
+        ffmpeg("-protocol_whitelist", "file,pipe", "-format_whitelist",
+               "wav,mp3,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,flac,aac,aiff,caf",
+               "-i", source, "-map", "0:a:0", "-vn", "-t", "601",
                "-ar", str(RATE), "-ac", "2", "-c:a", "pcm_s16le", output)
         seconds = AudioAnalysisEngine().duration(output)
         if not .08 <= seconds <= 600:
@@ -42,6 +44,7 @@ class Analysis(BaseModel):
     peaks: list[float]
     rms_db: float
     phrases: list[tuple[float, float]]
+    beat_bpm: float | None = None
 
 
 class AudioAnalysisEngine:
@@ -77,6 +80,7 @@ class AudioAnalysisEngine:
 
 
 class Layer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     track: TrackId
     start: float = Field(ge=0, le=600)
     end: float = Field(gt=0, le=601)
@@ -86,13 +90,31 @@ class Layer(BaseModel):
     purpose: str = Field(max_length=180)
 
 
+class BeatCut(BaseModel):
+    start: float = Field(ge=0, le=600)
+    end: float = Field(gt=0, le=600)
+
+
 class Plan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     style: Style
     highpass: int = Field(ge=40, le=180)
     presence_db: float = Field(ge=-8, le=8)
     compression: float = Field(ge=1, le=8)
     ambience: float = Field(ge=0, le=.6)
-    layers: list[Layer] = Field(max_length=6)
+    echo_ms: int = Field(default=76, ge=30, le=190)
+    echo_tail_ms: int = Field(default=143, ge=40, le=380)
+    layers: list[Layer] = Field(min_length=1, max_length=6)
+    beat_cut: BeatCut | None = None
+
+    @model_validator(mode="after")
+    def check_tracks(self):
+        names = [layer.track for layer in self.layers]
+        if "lead" not in names or "instrumental" in names or len(set(names)) != len(names):
+            raise ValueError("Production requires one lead and unique vocal layers.")
+        if self.beat_cut and self.beat_cut.end <= self.beat_cut.start:
+            raise ValueError("Beat cut must end after it starts.")
+        return self
 
 
 class ProducerProvider(Protocol):
@@ -133,17 +155,29 @@ class ExecutiveProducerEngine:
                 if f"no {track}" not in instruction:
                     layers.append(Layer(track=track, start=0, end=analysis.duration, pitch=pitch,
                                         delay_ms=delay, pan=pan, purpose=purpose))
-        return Plan(style=style, highpass=90 if style == "Punchy" else 70, presence_db=presence,
-                    compression=ratio, ambience=ambience, layers=layers)
+        beat_cut = None
+        drop = re.search(r"\b(?:drop|mute) (?:the )?beat at (?:(\d+):)?(\d+(?:\.\d+)?)", instruction)
+        if drop:
+            seconds = 60 * int(drop[1] or 0) + float(drop[2])
+            if 0 <= seconds < min(599, analysis.duration):
+                beat_cut = BeatCut(start=seconds, end=min(600, seconds + 1))
+        spacing = 60000 / analysis.beat_bpm if analysis.beat_bpm else None
+        return Plan(style=style, beat_cut=beat_cut, highpass=90 if style == "Punchy" else 70,
+                    presence_db=presence, compression=ratio, ambience=ambience, layers=layers,
+                    echo_ms=round(spacing / 8) if spacing else 76,
+                    echo_tail_ms=round(spacing / 4) if spacing else 143)
 
 
 class ArrangementProvider(Protocol):
-    def generate(self, analysis: Analysis, destination: Path) -> None: ...
+    def generate(self, style: Style, description: str, destination: Path) -> None: ...
 
 
 class MusicalArrangementEngine:
-    def arrange(self, source: Path, output: Path) -> None:
-        ffmpeg("-i", source, "-af", "highpass=f=30", "-c:a", "pcm_s16le", output)
+    def arrange(self, source: Path, output: Path, cut: BeatCut | None) -> None:
+        filters = ["highpass=f=30"]
+        if cut:
+            filters.append(f"volume=0:enable='between(t,{cut.start},{cut.end})'")
+        ffmpeg("-i", source, "-af", ",".join(filters), "-c:a", "pcm_s16le", output)
 
 
 class VocalProductionEngine:
@@ -155,14 +189,14 @@ class VocalProductionEngine:
             filters += [f"equalizer=f=3300:t=q:w=1:g={plan.presence_db}",
                         f"acompressor=threshold=0.09:ratio={plan.compression}:attack=12:release=120:makeup=1.6"]
             if plan.ambience:
-                filters.append(f"aecho=0.85:0.9:76|143:{plan.ambience}|{plan.ambience / 2}")
+                filters.append(f"aecho=0.85:0.9:{plan.echo_ms}|{plan.echo_tail_ms}:{plan.ambience}|{plan.ambience / 2}")
         elif layer.track == "adlibs":
             phrases = analysis.phrases[:64]
             expression = "+".join(f"between(t,{max(a,b-.28):.3f},{b:.3f})" for a,b in phrases) or "0"
             filters.append(f"volume='if({expression},1,0)':eval=frame")
         if layer.pitch:
             factor = 2 ** (layer.pitch / 12)
-            filters += [f"asetrate={round(RATE * factor)}", f"aresample={RATE}", f"atempo={1/factor:.6f}"]
+            filters.append(f"rubberband=pitch={factor:.7f}:formant=preserved")
         if layer.pan:
             left, right = min(1, 1-layer.pan), min(1, 1+layer.pan)
             filters.append(f"pan=stereo|c0={left}*c0|c1={right}*c1")
@@ -200,8 +234,19 @@ class MixingEngine:
 
 
 class MasteringEngine:
-    def master(self, source: Path, output: Path) -> None:
-        ffmpeg("-i", source, "-af", "loudnorm=I=-16:TP=-1.8:LRA=9,aresample=48000,alimiter=limit=0.84:level=0",
+    def reference_target(self, source: Path) -> float:
+        completed = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-i", str(source), "-af",
+             "loudnorm=print_format=json", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=120,
+        )
+        match = re.search(r'"input_i"\s*:\s*"([^"]+)"', completed.stderr)
+        if completed.returncode or not match or not math.isfinite(float(match[1])):
+            raise ValueError("The reference needs measurable audio.")
+        return min(-12, max(-20, float(match[1])))
+
+    def master(self, source: Path, output: Path, target: float = -16) -> None:
+        ffmpeg("-i", source, "-af", f"loudnorm=I={target}:TP=-1.8:LRA=9,aresample=48000,alimiter=limit=0.84:level=0",
                "-c:a", "pcm_s24le", output)
 
     def mp3(self, source: Path, output: Path) -> None:
