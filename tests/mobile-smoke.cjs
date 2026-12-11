@@ -3,9 +3,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
-const [engine, voice, beat] = process.argv.slice(2)
+const [engine, voice, beat, captureMode] = process.argv.slice(2)
 if (!['chromium','webkit'].includes(engine) || !voice || !beat) {
-  throw new Error('Usage: node tests/mobile-smoke.cjs chromium|webkit VOICE.wav BEAT.wav')
+  throw new Error('Usage: node tests/mobile-smoke.cjs chromium|webkit VOICE.wav BEAT.wav [mic|upload]')
 }
 const root = process.env.TWNN_TEST_URL || 'http://localhost:3000'
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'twnn-smoke-'))
@@ -13,6 +13,31 @@ async function run(type, settings, record) {
   const browser = await type.launch(settings)
   try {
     const ctx = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,acceptDownloads:true})
+    await ctx.addInitScript(() => {
+      const Audio = window.AudioContext || window.webkitAudioContext
+      const create = Audio.prototype.createBufferSource
+      window.mixSources = []
+      Audio.prototype.createBufferSource = function () {
+        const source = create.call(this)
+        const { connect, start, stop } = source
+        let gain
+        let entry
+        source.connect = function (node) {
+          gain = node.gain
+          return connect.call(this, node)
+        }
+        source.start = function (when, offset) {
+          entry = {when, offset, gain:gain.value, get liveGain() { return gain.value }, stopped:false}
+          window.mixSources.push(entry)
+          return start.call(this, when, offset)
+        }
+        source.stop = function (...args) {
+          entry.stopped = true
+          return stop.apply(this, args)
+        }
+        return source
+      }
+    })
     const page = await ctx.newPage()
     const errors=[]; page.on('pageerror',e=>errors.push(e.message))
     await page.goto(root)
@@ -35,25 +60,94 @@ async function run(type, settings, record) {
     assert.equal(Number(await scrubber.inputValue()),0)
     await page.keyboard.press('ArrowRight')
     assert.ok(Number(await scrubber.inputValue()) > 0)
-    if (record) {
-      await page.getByRole('button',{name:'Record',exact:true}).click()
-      await page.getByRole('button',{name:'Stop recording'}).waitFor()
-      await page.waitForFunction(()=>[...document.querySelectorAll('audio')].some(element=>!element.paused && element.currentTime>0.25))
-      await page.waitForTimeout(1500)
-      await page.getByRole('button',{name:'Stop recording'}).click()
-    } else {
+    const loadProject = async () => (await (await ctx.request.get(root+'/api/projects')).json()).projects[0]
+    const upload = async () => {
       const chooser = page.waitForEvent('filechooser')
       await page.getByRole('button',{name:'Upload',exact:true}).click()
       await (await chooser).setFiles(voice)
     }
+    if (record) {
+      const capture = async (first) => {
+        await scrubber.focus()
+        await page.keyboard.press('Home')
+        for (let i=0;i<20;i++) await page.keyboard.press('ArrowRight')
+        const previouslyStarted = await page.evaluate(()=>window.mixSources.length)
+        await page.getByRole('button',{name:'Record',exact:true}).click()
+        if (first) {
+          const notice = page.getByRole('dialog',{name:'Headphones'})
+          await notice.getByText("Use wired headphones so the beat doesn't record into your vocal.").waitFor()
+          await notice.getByRole('checkbox').check()
+          await notice.getByRole('button',{name:'Continue recording'}).click()
+        }
+        await page.getByRole('button',{name:'Stop recording'}).waitFor()
+        await page.waitForFunction(count=>window.mixSources.length===count+1 && !window.mixSources.at(-1).stopped,previouslyStarted)
+        await page.waitForTimeout(850)
+        const saved = page.waitForResponse(response => response.url().includes('/source/vocal-') && response.request().method()==='POST')
+        await page.getByRole('button',{name:'Stop recording'}).click()
+        const response = await saved
+        assert.equal(response.status(),200)
+        const result = await response.json()
+        return result.sources[result.lanes[0].id].offset || 0
+      }
+      const before = await capture(true)
+      await page.getByRole('button',{name:'Recording settings'}).click()
+      await page.getByLabel('Latency (ms)').fill('240')
+      await page.getByRole('button',{name:'Save settings'}).click()
+      const adjusted = await capture(false)
+      assert.ok(Math.abs(adjusted-before-.24)<.09, `Saved offset changed by ${adjusted-before}s`)
+      assert.equal(await page.evaluate(()=>localStorage.getItem('twnn-recording-latency-ms')),'240')
+    } else await upload()
     await page.getByRole('button',{name:'Select Verse 1 clip',exact:true}).waitFor()
+    const p = await loadProject()
+    const verse = p.lanes[0].id
+    const previousOffset = p.sources[verse].offset || 0
+    const nudge = async (direction, expected) => {
+      const saved = page.waitForResponse(response => response.url().endsWith('/offset') && response.request().method()==='PATCH')
+      await page.getByRole('button',{name:`Nudge clip ${direction} by 10 ms`}).click()
+      assert.equal((await saved).status(),200)
+      await page.waitForFunction(ms=>document.querySelector('[aria-label="Clip start offset"]').textContent===ms+' ms',Math.round(expected*1000))
+      assert.equal(Math.round((await loadProject()).sources[verse].offset*1000),Math.round(expected*1000))
+    }
+    await nudge('earlier',previousOffset-.01)
+    await nudge('later',previousOffset)
     await page.getByRole('button',{name:'Add track',exact:true}).click()
     await options.getByRole('button',{name:'Hook',exact:true}).click()
     await page.getByRole('button',{name:'Upload',exact:true}).waitFor()
-    const chooser = page.waitForEvent('filechooser')
-    await page.getByRole('button',{name:'Upload',exact:true}).click()
-    await (await chooser).setFiles(voice)
+    await upload()
     await page.getByRole('button',{name:'Select Hook clip',exact:true}).waitFor()
+    await page.getByRole('button',{name:'Mute Hook'}).click()
+    await scrubber.focus()
+    await page.keyboard.press('Home')
+    const previouslyStarted = await page.evaluate(()=>window.mixSources.length)
+    await page.getByRole('button',{name:'Play',exact:true}).click()
+    await page.waitForFunction(count=>window.mixSources.length===count+3, previouslyStarted)
+    const started = await page.evaluate(count=>window.mixSources.slice(count),previouslyStarted)
+    assert.ok(Math.abs(started[0].gain-.62)<.001)
+    assert.equal(started[1].gain,1)
+    assert.equal(started[2].gain,0)
+    assert.equal(started[0].when,started[2].when)
+    assert.ok(Math.abs(started[1].when-started[0].when-Math.max(0, previousOffset))<.002)
+    assert.ok(Math.abs(started[1].offset-Math.max(0,-previousOffset))<.002)
+    await page.waitForFunction(()=>Number(document.querySelector('[aria-label="Playhead position"]').value)>.05)
+    await page.getByRole('button',{name:'Solo Hook'}).click()
+    await page.getByRole('button',{name:'Mute Hook'}).click()
+    await page.waitForFunction(count=>window.mixSources.slice(count).every((source,index)=>
+      Math.abs(source.liveGain-(index===2 ? 1 : 0))<.01),previouslyStarted)
+    await page.getByRole('button',{name:'Select Hook for playback'}).click()
+    await page.getByRole('slider',{name:'Selected track volume'}).focus()
+    await page.keyboard.press('Home')
+    await page.getByRole('button',{name:'Arrangement',exact:true}).click()
+    await page.getByRole('button',{name:'Solo Hook'}).click()
+    await scrubber.focus()
+    await page.keyboard.press('Home')
+    await page.getByRole('button',{name:'Play',exact:true}).click()
+    await page.waitForFunction(count=>window.mixSources.length>=count+6,previouslyStarted)
+    assert.equal(await page.evaluate(()=>window.mixSources.at(-1).gain),0)
+    await scrubber.focus()
+    await page.keyboard.press('ArrowRight')
+    await page.waitForFunction(count=>window.mixSources.length>=count+9,previouslyStarted)
+    await page.getByRole('button',{name:'Pause',exact:true}).click()
+    assert.ok(await page.evaluate(count=>window.mixSources.slice(count).every(source=>source.stopped),previouslyStarted))
     const produce = page.getByRole('button',{name:'Produce My Song'})
     await page.getByText('Reference & accompaniment',{exact:true}).click()
     await page.getByLabel('Authorized reference recording').setInputFiles(voice)
@@ -62,9 +156,9 @@ async function run(type, settings, record) {
     await produce.click()
     await page.getByText('Clean mix · v1').waitFor({timeout:45000})
     assert.equal(await page.locator('.clip svg').count(),3)
-    await page.getByRole('button',{name:'Original',exact:true}).click()
+    await page.getByRole('button',{name:'Arrangement',exact:true}).click()
     await page.getByRole('button',{name:'Play',exact:true}).click()
-    await page.waitForFunction(()=>document.querySelector('audio').currentTime>0.15)
+    await page.waitForFunction(()=>Number(document.querySelector('[aria-label="Playhead position"]').value)>.15)
     await page.getByRole('button',{name:'Produced',exact:true}).click()
     await page.getByRole('button',{name:'Play',exact:true}).click()
     await page.waitForFunction(()=>document.querySelector('audio').currentTime>0.15)
@@ -102,5 +196,5 @@ async function run(type, settings, record) {
   } finally { await browser.close() }
 }
 const check = engine === 'webkit' ? run(webkit,{headless:true,executablePath:process.env.TWNN_WEBKIT_BIN},false) :
-  run(chromium,{headless:true,executablePath:process.env.TWNN_CHROMIUM_BIN,args:['--no-sandbox','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--use-file-for-fake-audio-capture='+path.resolve(voice)]},true)
+  run(chromium,{headless:true,executablePath:process.env.TWNN_CHROMIUM_BIN,args:['--no-sandbox','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--use-file-for-fake-audio-capture='+path.resolve(voice)]},captureMode !== 'upload')
 check.catch(e=>{console.error(e);process.exitCode=1})

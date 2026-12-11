@@ -231,7 +231,11 @@ class MixingEngine:
         filters = []
         for index, (stem, gain, delay) in enumerate(entries):
             args.extend(["-i", stem])
-            shift = f",adelay={delay}:all=1" if delay else ""
+            shift = ""
+            if delay > 0:
+                shift = f",adelay={delay}:all=1"
+            elif delay < 0:
+                shift = f",atrim=start={-delay / 1000},asetpts=PTS-STARTPTS"
             filters.append(f"[{index}:a]volume={gain}{shift}[a{index}]")
         chain = "".join(f"[a{i}]" for i in range(len(entries)))
         filters.append(f"{chain}amix=inputs={len(entries)}:normalize=0:duration=longest")

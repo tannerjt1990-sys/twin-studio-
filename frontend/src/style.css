@@ -17,3 +17,11 @@
 .scrub-bar input{width:100%;min-height:24px;margin:0;accent-color:var(--accent)}
 .ruler{touch-action:pan-y}
 @media(max-width:760px){.arrangement-head .arrangement-actions .beat-button{padding:7px;gap:4px;font-size:11px;min-height:38px}}
+.clip-nudge{display:flex;align-items:center;gap:8px;padding:6px 12px;color:#d8cadf;font-size:12px;border-top:1px solid var(--border)}
+.clip-nudge output{margin-right:auto;font-variant-numeric:tabular-nums}
+.settings-button{min-height:38px}
+.record-settings{display:grid;gap:10px;color:#e9dfee}
+.record-settings p{margin:0;font-size:14px;line-height:1.4}
+.record-settings input[type="text"]{border:1px solid var(--border);border-radius:8px;background:#16131b;color:inherit;padding:8px;font:inherit;font-size:16px}
+.record-settings .record-button{margin-top:6px;justify-content:center}
+.headphones-option{display:flex;align-items:center;gap:8px;min-height:36px}

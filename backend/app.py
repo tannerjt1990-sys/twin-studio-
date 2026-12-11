@@ -271,7 +271,7 @@ def add_track(request: Request, project: UUID, body: TrackInput):
 
 @app.post("/api/projects/{project}/source/{kind}")
 def source(request: Request, project: UUID, kind: str, file: UploadFile,
-           offset: float = Form(default=0, ge=0, le=600)):
+           offset: float = Form(default=0, ge=-2, le=600)):
     with lock_for(project), render_slots:
         state, directory = load(request, project)
         if kind not in {"lead", "instrumental", "reference"} and not any(
@@ -295,7 +295,7 @@ def source(request: Request, project: UUID, kind: str, file: UploadFile,
             RecordingEngine().ingest(raw, wav)
             metadata = info(wav, f"/api/projects/{project}/media/{uid}", instrumental=kind == "instrumental")
             if kind not in {"instrumental", "reference"} and offset:
-                metadata["offset"] = offset
+                metadata["offset"] = round(max(offset, .01 - metadata["duration"]), 3)
             metadata["name"] = (file.filename or "Recording")[:120]
             metadata["original_url"] = f"/api/projects/{project}/media/{uid}/original"
             state["sources"][kind] = metadata
@@ -306,6 +306,24 @@ def source(request: Request, project: UUID, kind: str, file: UploadFile,
         except Exception:
             discard_folder(folder)
             raise
+
+
+
+class ClipNudge(BaseModel):
+    delta_ms: Literal[-10, 10]
+
+
+@app.patch("/api/projects/{project}/source/{kind}/offset")
+def nudge_clip(request: Request, project: UUID, kind: str, body: ClipNudge):
+    with lock_for(project):
+        state, _ = load(request, project)
+        track = state["sources"].get(kind)
+        if kind in {"instrumental", "reference"} or track is None:
+            raise HTTPException(404, "Vocal clip not found.")
+        offset = track.get("offset", 0) + body.delta_ms / 1000
+        track["offset"] = round(min(600, max(-2, .01 - track["duration"], offset)), 3)
+        state.update(active=None, tracks={})
+        return save(project, state)
 
 
 def discard_folder(folder: Path) -> None:
