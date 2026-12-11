@@ -61,3 +61,17 @@ The CPU studio runs on its own. Generation has its own worker and imports the re
 - Run ACE-Step Base with real authorized studio material on a suitable model host. Confirm accompaniment output, alignment, processing time and artist approval by listening. Verify Qwen3 planning across the artist’s creative instructions.
 - Verify musical quality on freestyle and sung material, including timing, harmonic fit, changes across sections and reference matching.
 - Expand the analysis for tempo, key, and pitch tracking before enabling lead pitch correction. Evaluate the remaining production libraries against the CPU outputs where they can improve quality.
+
+## Railway and Supabase Storage
+
+Create a Railway service from the `twin-studio-` GitHub repository. Railway builds the checked-in Dockerfile, uses its injected `PORT` and checks `/api/health`.
+
+- Attach one Railway volume at `/app/data`, where SQLite keeps projects and the render engine keeps its working audio. Use one replica. Set `RAILWAY_RUN_UID=0` if needed for Railway's root-owned volume.
+- Set `TWNN_SECURE_COOKIE=1` and a strong `TWNN_ACCESS_PASSWORD` in Railway Variables before generating an HTTPS domain. Sign in with username `studio` and the password you set. The app requires this password in a Railway environment.
+- In the selected active Supabase project, create a **private** Storage bucket for the studio. Leave object versioning off if you want deletion to remove stored copies immediately. Enable S3 compatibility and create server-side S3 access keys in Storage settings.
+- Add `TWNN_STORAGE_BUCKET`, `TWNN_STORAGE_ENDPOINT`, `TWNN_STORAGE_REGION`, `TWNN_STORAGE_ACCESS_KEY_ID` and `TWNN_STORAGE_SECRET_ACCESS_KEY` to Railway Variables. Use the project’s S3 endpoint ending in `/storage/v1/s3`. Keep credentials sealed and outside Git and chat.
+- Verify live storage by uploading a short test recording, producing a mix, and checking for its objects under `studio/<project-id>/` in Supabase. Delete the test project and check that the objects are removed.
+
+The server writes original takes, stems and masters to the private bucket when configured. It serves audio through the existing project ownership checks and restores missing local audio from the bucket. The bucket is not a backup of the SQLite database. Existing local media is copied only when explicitly migrated or produced again. With no model server configured, the cloud app uses its CPU production presets.
+
+[Railway volumes](https://docs.railway.com/volumes) · [Supabase S3 credentials](https://supabase.com/docs/guides/storage/s3/authentication)

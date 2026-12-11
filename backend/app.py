@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import logging
@@ -23,10 +24,17 @@ from .engines import (DEFAULT_GAIN, AudioAnalysisEngine, Channel, ExecutiveProdu
 
 from .music_analysis import LibrosaAnalysis
 from .providers import configured_arrangement, configured_producer
+from .storage import StorageError, SupabaseStorage
 
 DATA = Path(os.getenv("TWNN_DATA", "data")).resolve()
 DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
 DB = DATA / "studio.sqlite3"
+storage = SupabaseStorage(DATA)
+access_password = os.getenv("TWNN_ACCESS_PASSWORD")
+if os.getenv("RAILWAY_ENVIRONMENT_ID") and not access_password:
+    raise RuntimeError("Set TWNN_ACCESS_PASSWORD in Railway before deploying the studio.")
+expected_authorization = ("Basic " + base64.b64encode(
+    f"studio:{access_password}".encode()).decode()).encode() if access_password else None
 app = FastAPI(title="TWNN Studio")
 locks = [threading.Lock() for _ in range(64)]
 render_slots = threading.BoundedSemaphore(2)
@@ -61,6 +69,12 @@ with connect() as db:
 
 @app.middleware("http")
 async def private_session(request: Request, call_next):
+    if expected_authorization and request.url.path != "/api/health":
+        supplied = request.headers.get("authorization", "").encode()
+        if not secrets.compare_digest(supplied, expected_authorization):
+            return JSONResponse({"detail": "Studio sign-in required."}, status_code=401,
+                                headers={"WWW-Authenticate": 'Basic realm="TWNN Studio", charset="UTF-8"',
+                                         "Cache-Control": "no-store"})
     token = request.cookies.get("twnn_session", "")
     fresh = len(token) != 64 or any(c not in "0123456789abcdef" for c in token)
     if fresh:
@@ -78,6 +92,12 @@ async def private_session(request: Request, call_next):
     if request.url.path.startswith("/api"):
         response.headers["Cache-Control"] = "private, no-store"
     return response
+
+
+@app.exception_handler(StorageError)
+async def storage_error(_request: Request, exc: StorageError):
+    app_logger.warning("Studio object storage operation failed: %s", type(exc.__cause__).__name__)
+    return JSONResponse({"detail": str(exc)}, status_code=503)
 
 
 @app.exception_handler(ValueError)
@@ -159,7 +179,8 @@ def info(path: Path, prefix: str, *, instrumental=False):
 @app.get("/api/health")
 def health():
     return {"status": "ok", "producer": "local-rules" if isinstance(producer, ExecutiveProducerEngine) else "configured-model",
-            "audio": "ffmpeg", "accompaniment": arrangement is not None}
+            "audio": "ffmpeg", "accompaniment": arrangement is not None,
+            "storage": "supabase" if storage.client else "local"}
 
 
 @app.get("/api/projects")
@@ -195,9 +216,10 @@ def rename(request: Request, project: UUID, body: ProjectInput):
 def delete(request: Request, project: UUID):
     with lock_for(project):
         _, directory = load(request, project)
-        shutil.rmtree(directory)
+        storage.remove(directory)
         with connect() as db:
             db.execute("DELETE FROM projects WHERE id=?", (str(project),))
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 @app.post("/api/projects/{project}/source/{kind}")
@@ -226,14 +248,27 @@ def source(request: Request, project: UUID, kind: Literal["lead", "instrumental"
             state["sources"][kind] = metadata
             if kind != "reference":
                 state.update(active=None, tracks={})
+            storage.persist(folder)
             return save(project, state)
         except Exception:
-            shutil.rmtree(folder)
+            discard_folder(folder)
             raise
 
 
+def discard_folder(folder: Path) -> None:
+    try:
+        storage.remove(folder)
+    except StorageError:
+        app_logger.warning("Partial storage cleanup failed for %s", folder.name)
+    shutil.rmtree(folder)
+
+
+def stored_media(directory: Path, url: str) -> Path:
+    return storage.restore(directory.joinpath(*url.split("/")[-2:]))
+
+
 def stem_paths(state: dict, directory: Path):
-    return {name: directory.joinpath(*metadata["url"].split("/")[-2:])
+    return {name: stored_media(directory, metadata["url"])
             for name, metadata in state["tracks"].items()}
 
 
@@ -243,7 +278,7 @@ def render_mix(directory: Path, project: UUID, state: dict, channels: list[Chann
     reference = state["sources"].get("reference")
     target = -16.
     if reference:
-        ref = directory.joinpath(*reference["url"].split("/")[-2:])
+        ref = stored_media(directory, reference["url"])
         target = mastering.reference_target(ref)
     mastering.master(mix, wav, target)
     mix.unlink()
@@ -260,7 +295,7 @@ def produce(request: Request, project: UUID, body: ProduceInput):
         sources = state["sources"]
         if "lead" not in sources:
             raise HTTPException(409, "Record or upload a vocal take first.")
-        vocal = directory.joinpath(*sources["lead"]["url"].split("/")[-2:])
+        vocal = stored_media(directory, sources["lead"]["url"])
         analyzed = analysis_engine.analyze(vocal)
         music = sources.get("instrumental", {}).get("music")
         if music:
@@ -281,7 +316,7 @@ def produce(request: Request, project: UUID, body: ProduceInput):
                 VocalProductionEngine().render(vocal, output, plan, layer, analyzed)
                 tracks[layer.track] = info(output, prefix)
             if "instrumental" in sources:
-                instrumental = directory.joinpath(*sources["instrumental"]["url"].split("/")[-2:])
+                instrumental = stored_media(directory, sources["instrumental"]["url"])
                 output = folder / "instrumental.wav"
                 MusicalArrangementEngine().arrange(instrumental, output, plan.beat_cut)
                 tracks["instrumental"] = info(output, prefix)
@@ -294,9 +329,10 @@ def produce(request: Request, project: UUID, body: ProduceInput):
             state["versions"].append(version)
             state["active"] = version
             memory.remember(request.state.owner, body.style)
+            storage.persist(folder)
             return save(project, state)
         except Exception:
-            shutil.rmtree(folder)
+            discard_folder(folder)
             raise
 
 
@@ -317,9 +353,10 @@ def remix(request: Request, project: UUID, body: MixInput):
                        "channels": [c.model_dump() for c in body.channels]}
             state["versions"].append(version)
             state["active"] = version
+            storage.persist(folder)
             return save(project, state)
         except Exception:
-            shutil.rmtree(folder)
+            discard_folder(folder)
             raise
 
 
@@ -328,7 +365,7 @@ def run_audio_job(job_id: str, operation, request: Request, project: UUID, body)
     try:
         operation(request, project, body)
         data["status"] = "complete"
-    except (ValueError, HTTPException) as exc:
+    except (ValueError, HTTPException, StorageError) as exc:
         data.update(error=exc.detail if isinstance(exc, HTTPException) else str(exc), status="failed")
     except subprocess.TimeoutExpired:
         data.update(error="Audio processing timed out. Try a shorter take.", status="failed")
@@ -387,13 +424,14 @@ def generation_job(job_id: str, request_owner: str, project: UUID, body: Generat
                     metadata.update(name="Generated instrumental", original_url=f"{prefix}/original")
                     state["sources"]["instrumental"] = metadata
                     state.update(active=None, tracks={})
+                    storage.persist(folder)
                     save(project, state)
                     data["status"] = "complete"
                 except Exception:
-                    shutil.rmtree(folder)
+                    discard_folder(folder)
                     raise
     except Exception as exc:
-        data["error"] = str(exc) if isinstance(exc, ValueError) else "Generation could not be completed."
+        data["error"] = str(exc) if isinstance(exc, (ValueError, StorageError)) else "Generation could not be completed."
         data["status"] = "failed"
     finally:
         generation_slot.release()
@@ -447,11 +485,12 @@ def restore(request: Request, project: UUID, version: UUID):
 
 @app.api_route("/api/projects/{project}/media/{folder}/{name}", methods=["GET", "HEAD"])
 def media(request: Request, project: UUID, folder: UUID, name: str, download: bool = False):
-    _, directory = load(request, project)
     if name not in {"original", "source.wav", "master.wav", "master.mp3",
                     *(f"{track}.wav" for track in DEFAULT_GAIN)}:
         raise HTTPException(404)
-    path = directory / str(folder) / name
+    with lock_for(project):
+        _, directory = load(request, project)
+        path = storage.restore(directory / str(folder) / name)
     if not path.is_file():
         raise HTTPException(404)
     return FileResponse(path, filename=name if download or name == "original" else None,

@@ -10,3 +10,5 @@ library-files
 
 .cache
 .env
+
+*.zip

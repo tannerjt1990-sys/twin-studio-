@@ -11,3 +11,10 @@ starlette==0.46.2
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 uvicorn==0.34.2
+boto3==1.42.20
+botocore==1.42.97
+jmespath==1.1.0
+python-dateutil==2.9.0.post0
+s3transfer==0.16.1
+six==1.17.0
+urllib3==2.8.0

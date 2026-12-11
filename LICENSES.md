@@ -20,3 +20,5 @@ Verified upstream repository metadata, API documentation and published model car
 | [Matchering](https://github.com/sergree/matchering) | GPL-3.0 | Reference mastering. Current implementation matches a bounded integrated loudness target through FFmpeg. |
 
 Fixture used during verification was the JFK speech excerpt from [whisper.cpp](https://github.com/ggml-org/whisper.cpp/blob/master/samples/jfk.wav), plus a generated 110 Hz tone. Test audio and artist recordings are excluded from the repository and container image.
+
+[Boto3 and Botocore](https://github.com/boto/boto3) are Apache-2.0 components used by the optional server-side Supabase Storage adapter. Versions are pinned in `requirements.lock`.

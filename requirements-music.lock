@@ -22,4 +22,3 @@ scipy==1.15.3
 soundfile==0.14.0
 soxr==1.2.0
 threadpoolctl==3.8.0
-urllib3==2.8.0

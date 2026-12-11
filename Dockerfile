@@ -19,4 +19,4 @@ USER studio
 ENV TWNN_DATA=/app/data
 EXPOSE 3000
 VOLUME ["/app/data"]
-CMD ["uvicorn", "backend.app:app", "--host", "0.0.0.0", "--port", "3000"]
+CMD ["sh", "-c", "exec uvicorn backend.app:app --host 0.0.0.0 --port \"${PORT:-3000}\""]
