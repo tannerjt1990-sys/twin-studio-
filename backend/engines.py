@@ -1,0 +1,215 @@
+"""Replaceable CPU production engines. All render inputs come from validated plans."""
+import array
+import json
+import math
+import re
+import subprocess
+from pathlib import Path
+from typing import Literal, Protocol
+
+from pydantic import BaseModel, Field
+
+RATE = 48000
+TrackId = Literal["lead", "highs", "lows", "doubles", "harmonies", "adlibs", "instrumental"]
+TRACKS = ("lead", "highs", "lows", "doubles", "harmonies", "adlibs", "instrumental")
+Style = Literal["Clean", "Warm", "Atmospheric", "Punchy"]
+
+
+def command(args: list[str], timeout: int = 120) -> bytes:
+    result = subprocess.run(args, capture_output=True, timeout=timeout)
+    if result.returncode:
+        raise ValueError("Audio processing failed. Check that the audio is valid and try again.")
+    return result.stdout
+
+
+def ffmpeg(*args: str) -> bytes:
+    return command(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
+                    "-y", *map(str, args)])
+
+
+class RecordingEngine:
+    def ingest(self, source: Path, output: Path) -> None:
+        ffmpeg("-i", source, "-map", "0:a:0", "-vn", "-t", "601",
+               "-ar", str(RATE), "-ac", "2", "-c:a", "pcm_s16le", output)
+        seconds = AudioAnalysisEngine().duration(output)
+        if not .08 <= seconds <= 600:
+            raise ValueError("Use an audio file between 0.08 seconds and 10 minutes.")
+
+
+class Analysis(BaseModel):
+    duration: float
+    peaks: list[float]
+    rms_db: float
+    phrases: list[tuple[float, float]]
+
+
+class AudioAnalysisEngine:
+    def duration(self, source: Path) -> float:
+        result = command(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                          "-of", "json", str(source)])
+        return float(json.loads(result)["format"]["duration"])
+
+    def analyze(self, source: Path) -> Analysis:
+        samples = array.array("h", ffmpeg("-i", source, "-ar", "8000", "-ac", "1",
+                                         "-f", "s16le", "pipe:1"))
+        duration = len(samples) / 8000
+        width = max(1, math.ceil(len(samples) / 180))
+        peaks = [round(max(map(abs, samples[i:i + width])) / 32768, 4)
+                 for i in range(0, len(samples), width)]
+        rms = math.sqrt(sum(s*s for s in samples) / max(1, len(samples))) / 32768
+        threshold = max(.005, rms * .37)
+        ranges = []
+        start = None
+        block = 2000
+        for index in range(0, len(samples), block):
+            active = sum(abs(s) for s in samples[index:index + block]) / block / 32768 > threshold
+            time = index / 8000
+            if active and start is None:
+                start = time
+            if not active and start is not None:
+                ranges.append((start, time))
+                start = None
+        if start is not None:
+            ranges.append((start, duration))
+        return Analysis(duration=duration, peaks=peaks, rms_db=20 * math.log10(max(rms, 1e-6)),
+                        phrases=ranges)
+
+
+class Layer(BaseModel):
+    track: TrackId
+    start: float = Field(ge=0, le=600)
+    end: float = Field(gt=0, le=601)
+    pitch: float = Field(default=0, ge=-12, le=12)
+    delay_ms: int = Field(default=0, ge=0, le=600)
+    pan: float = Field(default=0, ge=-1, le=1)
+    purpose: str = Field(max_length=180)
+
+
+class Plan(BaseModel):
+    style: Style
+    highpass: int = Field(ge=40, le=180)
+    presence_db: float = Field(ge=-8, le=8)
+    compression: float = Field(ge=1, le=8)
+    ambience: float = Field(ge=0, le=.6)
+    layers: list[Layer] = Field(max_length=6)
+
+
+class ProducerProvider(Protocol):
+    def plan(self, analysis: Analysis, style: Style, instruction: str) -> Plan: ...
+
+
+class ExecutiveProducerEngine:
+    """Local, deterministic producer with a bounded natural-language vocabulary."""
+
+    def plan(self, analysis: Analysis, style: Style, instruction: str) -> Plan:
+        instruction = instruction.lower()
+        presence, ratio, ambience = {
+            "Clean": (2, 2.5, .08), "Warm": (-1, 3, .16),
+            "Atmospheric": (1, 2.8, .32), "Punchy": (3, 4, .10),
+        }[style]
+        if analysis.rms_db < -27:
+            ratio = max(1.5, ratio - 1)
+        if re.search(r"\b(dry|no reverb|no delay)\b", instruction):
+            ambience = 0
+        elif re.search(r"\b(reverb|delay|space|echo)\b", instruction):
+            ambience = .42
+        if re.search(r"\b(bright|brighter|clearer)\b", instruction):
+            presence = 5
+        elif re.search(r"\b(dark|darker|warmer)\b", instruction):
+            presence = -3
+        layers = [
+            Layer(track="lead", start=0, end=analysis.duration, purpose="Preserve and clarify the take")
+        ]
+        if not re.search(r"\b(lead only|no layers|solo vocal)\b", instruction):
+            settings = [
+                ("highs", 12, 23, -.5, "High octave texture"),
+                ("lows", -12, 31, .43, "Low octave texture"),
+                ("doubles", 0, 38, -.65, "Delayed vocal double"),
+                ("harmonies", 7, 18, .62, "Parallel fifth texture"),
+                ("adlibs", 0, 240, .75, "Phrase-end echo fills"),
+            ]
+            for track, pitch, delay, pan, purpose in settings:
+                if f"no {track}" not in instruction:
+                    layers.append(Layer(track=track, start=0, end=analysis.duration, pitch=pitch,
+                                        delay_ms=delay, pan=pan, purpose=purpose))
+        return Plan(style=style, highpass=90 if style == "Punchy" else 70, presence_db=presence,
+                    compression=ratio, ambience=ambience, layers=layers)
+
+
+class ArrangementProvider(Protocol):
+    def generate(self, analysis: Analysis, destination: Path) -> None: ...
+
+
+class MusicalArrangementEngine:
+    def arrange(self, source: Path, output: Path) -> None:
+        ffmpeg("-i", source, "-af", "highpass=f=30", "-c:a", "pcm_s16le", output)
+
+
+class VocalProductionEngine:
+    def render(self, source: Path, output: Path, plan: Plan, layer: Layer,
+               analysis: Analysis) -> None:
+        filters = [f"atrim=start={layer.start}:end={layer.end}", "asetpts=PTS-STARTPTS",
+                   f"highpass=f={plan.highpass}"]
+        if layer.track == "lead":
+            filters += [f"equalizer=f=3300:t=q:w=1:g={plan.presence_db}",
+                        f"acompressor=threshold=0.09:ratio={plan.compression}:attack=12:release=120:makeup=1.6"]
+            if plan.ambience:
+                filters.append(f"aecho=0.85:0.9:76|143:{plan.ambience}|{plan.ambience / 2}")
+        elif layer.track == "adlibs":
+            phrases = analysis.phrases[:64]
+            expression = "+".join(f"between(t,{max(a,b-.28):.3f},{b:.3f})" for a,b in phrases) or "0"
+            filters.append(f"volume='if({expression},1,0)':eval=frame")
+        if layer.pitch:
+            factor = 2 ** (layer.pitch / 12)
+            filters += [f"asetrate={round(RATE * factor)}", f"aresample={RATE}", f"atempo={1/factor:.6f}"]
+        if layer.pan:
+            left, right = min(1, 1-layer.pan), min(1, 1+layer.pan)
+            filters.append(f"pan=stereo|c0={left}*c0|c1={right}*c1")
+        delay = layer.delay_ms + round(layer.start * 1000)
+        if delay:
+            filters.append(f"adelay={delay}:all=1")
+        ffmpeg("-i", source, "-af", ",".join(filters), "-c:a", "pcm_s16le", output)
+
+
+class Channel(BaseModel):
+    track: TrackId
+    gain: float = Field(ge=0, le=2)
+    mute: bool = False
+    solo: bool = False
+
+
+DEFAULT_GAIN = dict(zip(TRACKS, (1, .12, .15, .24, .11, .19, .62)))
+
+
+class MixingEngine:
+    def mix(self, stems: dict[str, Path], channels: list[Channel], output: Path) -> None:
+        solo = any(c.solo for c in channels)
+        entries = [(stems[c.track], c.gain if not c.mute and (c.solo or not solo) else 0)
+                   for c in channels if c.track in stems]
+        if not entries:
+            raise ValueError("Add at least one audio track.")
+        args = []
+        filters = []
+        for index, (stem, gain) in enumerate(entries):
+            args.extend(["-i", stem])
+            filters.append(f"[{index}:a]volume={gain}[a{index}]")
+        chain = "".join(f"[a{i}]" for i in range(len(entries)))
+        filters.append(f"{chain}amix=inputs={len(entries)}:normalize=0:duration=longest")
+        ffmpeg(*args, "-filter_complex", ";".join(filters), "-c:a", "pcm_f32le", output)
+
+
+class MasteringEngine:
+    def master(self, source: Path, output: Path) -> None:
+        ffmpeg("-i", source, "-af", "loudnorm=I=-16:TP=-1.8:LRA=9,aresample=48000,alimiter=limit=0.84:level=0",
+               "-c:a", "pcm_s24le", output)
+
+    def mp3(self, source: Path, output: Path) -> None:
+        ffmpeg("-i", source, "-c:a", "libmp3lame", "-b:a", "256k", output)
+
+
+class QualityControlEngine:
+    def verify(self, source: Path) -> None:
+        if AudioAnalysisEngine().duration(source) <= 0:
+            raise ValueError("The render has no playable audio.")
+        ffmpeg("-xerror", "-i", source, "-f", "null", "-")
