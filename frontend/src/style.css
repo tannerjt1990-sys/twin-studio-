@@ -40,3 +40,7 @@
 .input-meter meter{width:min(10rem,100%)}
 .input-meter span{color:#ff779f}
 .take-options [aria-pressed="true"]{border-color:#ff317d}
+
+@media (max-width:760px){
+  #root{overflow-x:clip}
+}

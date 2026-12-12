@@ -81,8 +81,12 @@ async function run(type, settings, record) {
     await page.getByRole('button',{name:'Add vocal track'}).waitFor()
     assert.equal(await page.locator('.track-select').count(),1)
     assert.match(await page.locator('.track-select').first().innerText(),/Instrumental/)
-    const overflow = await page.evaluate(()=>document.documentElement.scrollWidth > window.innerWidth)
-    assert.equal(overflow,false)
+    const viewport = await page.evaluate(() => ({
+      width:document.documentElement.clientWidth,
+      scrollWidth:document.documentElement.scrollWidth,
+      innerWidth:window.innerWidth,
+    }))
+    assert.ok(viewport.scrollWidth <= viewport.width, JSON.stringify(viewport))
     await page.locator('input[type=file]').nth(1).setInputFiles(beat)
     await page.getByRole('button',{name:'Select Instrumental clip',exact:true}).waitFor()
     await page.getByRole('button',{name:'Add track',exact:true}).click()

@@ -143,3 +143,24 @@ A separate [XL Base community demo](https://huggingface.co/spaces/DXMatrix/acest
 #### Optional CPU effects and reference mastering
 
 A local CPU render used DeepFilterNet v0.5.6, DASP-PyTorch 0.0.1 with CPU Torch 2.7.1, and Matchering 2.0.6 together. The input was the same recorded speech with a synthetic beat. The previous independently rendered layered mix supplied the test reference. The finished 12-second WAV measured −16.3 LUFS and −5.9 dBTP with FFmpeg's EBU R128 meter. The production smoke test verified WAV and MP3, retained the original recording, and confirmed Matchering as the mastering provider. Run it with `--reference /path/to/authorized-reference.wav` against an instance with the optional providers enabled.
+
+### Merged recording integration, 2026-12-12
+
+Merged `origin/main` at `8940fbf` into `codex/application-integration`. The results below use Linux, Python 3.12, FFmpeg 7.1.5, Chromium with a fake microphone, and Linux WebKit. The request and routing checks use browser mocks where needed.
+
+| Command or check | Observed result |
+|---|---|
+| `npm --prefix frontend run build` | Passed TypeScript and Vite. Vite transformed 1,580 modules. |
+| `python -m pytest tests/audio -q --tb=short` | `15 passed, 1 warning in 107.73s`. The warning was the Starlette TestClient deprecation for AnyIO's BlockingPortal alias. |
+| `python -m tests.production_smoke` | Passed. 12.0 s WAV, −17.17 LUFS and −3.61 dBTP. MP3 decoded at 12.024 s. |
+| `python -m tests.production_smoke --layers` | Passed. Five distinct decoded layers, harmony solo and restore. 12.0 s WAV, −17.29 LUFS and −3.53 dBTP. |
+| `python -m tests.audio_intelligence_smoke` | `Measured 117.5 BPM and 219.9 Hz. Harmony and ACE-Step transport checks passed.` |
+| `python -m tests.storage_smoke` | `Passed S3 upload, restore and project deletion against protocol stubs.` |
+| `tests/mobile-smoke.cjs chromium … mic` | Passed Speaker and Headphones constraints, route preference and mocked device detection, meter input, normal and interrupted uploads, playback-to-auto reset, latency, and mobile produce/mix/export/delete. |
+| `tests/mobile-smoke.cjs chromium … upload` and `upload-layers` | Both passed. Real speech upload, Raw/Cleaned playback, channel gains, mute/solo and shared playhead, clip nudge, measured-sync fixture, and export after restoring with a newer take. |
+| `tests/mobile-smoke.cjs webkit … upload` | Passed in Linux WebKit using real speech audio. |
+| Existing Railway `/api/health` | HTTP 200 with `status=ok`, `storage=supabase`. The candidate awaits cross-review and merge before Railway deployment. |
+
+Physical iPhone Safari, loudspeaker and AirPods routing, real interruption recovery, and export to Files still require device checks. The measured-sync display used a mocked metadata response over a real upload. The audio pytest separately verifies real measured timing on a synthetic bleed fixture.
+
+The first hosted run passed the build, audio suite, production and Chromium checks. Linux WebKit flagged page overflow at the mobile viewport. Added mobile root overflow containment and viewport diagnostics to the smoke test before rerunning the workflow.
