@@ -55,6 +55,10 @@ Add `--layers` to the production-smoke command and choose a separate output dire
 
 ### Free inference constraints
 
-The Cloud host has no NVIDIA device. The [official free ACE-Step 1.5 Space](https://huggingface.co/spaces/ACE-Music/Ace-Step-v1.5) reported ZeroGPU hardware and only `acestep-v15-xl-turbo` in its model selector on inspection. XL Base and the music LM have not run end to end. Specialized DeepFilterNet, DASP-PyTorch, and Matchering integrations, beat-phase alignment, and listening sign-off with an artist performance remain open. The wired CPU fallback uses FFmpeg and Rubber Band. No paid resources were added.
+The Cloud host has no NVIDIA device. The [official free ACE-Step 1.5 Space](https://huggingface.co/spaces/ACE-Music/Ace-Step-v1.5) reported ZeroGPU hardware and only `acestep-v15-xl-turbo` in its model selector on inspection. XL Base and the music LM have not run end to end. Beat-phase alignment and listening sign-off with an artist performance remain open. The wired CPU fallback uses FFmpeg and Rubber Band. No paid resources were added.
 
 A separate [XL Base community demo](https://huggingface.co/spaces/DXMatrix/acestep-v15-xl-base-demo) reported `PAUSED`, no current GPU hardware, and HTTP 503 at its Gradio API. It supplied no generation evidence.
+
+### Optional CPU effects and reference mastering
+
+A local CPU render used DeepFilterNet v0.5.6, DASP-PyTorch 0.0.1 with CPU Torch 2.7.1, and Matchering 2.0.6 together. The input was the same recorded speech with a synthetic beat. The previous independently rendered layered mix supplied the test reference. The finished 12-second WAV measured −16.3 LUFS and −5.9 dBTP with FFmpeg's EBU R128 meter. The production smoke test verified WAV and MP3, retained the original recording, and confirmed Matchering as the mastering provider. Run it with `--reference /path/to/authorized-reference.wav` against an instance with the optional providers enabled.

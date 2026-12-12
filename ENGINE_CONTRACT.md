@@ -49,3 +49,7 @@ Provide a reproducible command, dependency and model revisions, license sources,
 Production accepts optional generated_layers (up to five known roles) and layer_source (a recorded vocal track ID). When omitted, the request uses the first recorded vocal for analysis and adds no generated stems. Each generated stem includes its generated_from track ID and is independently playable and mixable. Completed versions may contain quality, analysis, generated_layers, and layer_source. The analysis can include first-12-second vocal pitch and voiced fraction when Librosa is enabled.
 
 POST /api/projects/{project}/versions/{version}/approve remembers that version’s style for new projects. This does not preselect generated tracks. Mixer requests allow up to 23 channels, including optional stems.
+
+## Optional CPU DSP providers
+
+The render contract remains the same across providers. DeepFilterNet processes only a staged copy of the lead source when the plan requests noise reduction. DASP-PyTorch applies the plan's lead EQ and compression before the existing effects and clip delay. Matchering accepts the assembled mix and the project's authorized reference. The render response includes `mastering_provider` as `ffmpeg` or `matchering`. The quality stage measures the actual export in both cases. See [BUILD_PLAN.md](BUILD_PLAN.md) for the opt-in runtime configuration.

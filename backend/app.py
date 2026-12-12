@@ -380,10 +380,14 @@ def render_mix(request: Request, directory: Path, project: UUID, state: dict, ch
     report_stage(request, "mastering")
     reference = state["sources"].get("reference")
     target = -16.
-    if reference:
-        ref = stored_media(directory, reference["url"])
+    ref = stored_media(directory, reference["url"]) if reference else None
+    if ref:
         target = mastering.reference_target(ref)
-    mastering.master(mix, wav, target)
+    matchering = os.getenv("TWNN_MATCHERING_PYTHON")
+    if ref and matchering:
+        mastering.match_reference(mix, ref, wav, matchering)
+    else:
+        mastering.master(mix, wav, target)
     mix.unlink()
     report_stage(request, "verifying")
     qc = QualityControlEngine()
@@ -398,7 +402,8 @@ def render_mix(request: Request, directory: Path, project: UUID, state: dict, ch
     mastering.mp3(wav, mp3)
     prefix = f"/api/projects/{project}/media/{folder.name}"
     return {"master": info(wav, prefix), "mp3": f"{prefix}/master.mp3",
-            "target_lufs": target, "quality": quality}
+            "target_lufs": target, "quality": quality,
+            "mastering_provider": "matchering" if ref and matchering else "ffmpeg"}
 
 
 @app.post("/api/projects/{project}/produce")

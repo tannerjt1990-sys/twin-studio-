@@ -98,7 +98,7 @@ def wait_for_job(session: Session, project: str, job: str):
     raise TimeoutError("Production didn't finish within 90 seconds.")
 
 
-def run(address: str, voice: Path, directory: Path, layers: bool = False):
+def run(address: str, voice: Path, directory: Path, layers: bool = False, reference: Path | None = None):
     directory.mkdir(parents=True, exist_ok=True)
     beat = directory / "instrumental.wav"
     write_beat(beat)
@@ -113,6 +113,8 @@ def run(address: str, voice: Path, directory: Path, layers: bool = False):
         lane = session.json(f"{project}/tracks", "POST", {"label": "Verse 1"})["lanes"][0]["id"]
         uploaded = session.upload(f"{project}/source/{lane}", voice)
         session.upload(f"{project}/source/instrumental", beat)
+        if reference:
+            session.upload(f"{project}/source/reference", reference)
         requested_layers = ["highs", "lows", "doubles", "harmonies", "adlibs"] if layers else []
         job = session.json(f"{project}/jobs/produce", "POST", {
             "style": "Warm", "instruction": "brighter vocal, keep it dry, denoise",
@@ -129,6 +131,7 @@ def run(address: str, voice: Path, directory: Path, layers: bool = False):
         assert active["plan"]["noise_reduction_db"] == 10
         assert -70 < active["quality"]["integrated_lufs"] < 0
         assert active["quality"]["true_peak_dbtp"] <= -1
+        assert active["mastering_provider"] == ("matchering" if reference else "ffmpeg")
         for role in requested_layers:
             item = active["tracks"][role]
             assert item["generated_from"] == lane
@@ -188,5 +191,6 @@ if __name__ == "__main__":
     parser.add_argument("--voice", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--layers", action="store_true")
+    parser.add_argument("--reference", type=Path, help="Exercise a server with Matchering configured.")
     args = parser.parse_args()
-    run(args.url, args.voice, args.output, args.layers)
+    run(args.url, args.voice, args.output, args.layers, args.reference)

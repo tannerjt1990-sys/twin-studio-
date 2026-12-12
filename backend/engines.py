@@ -2,9 +2,12 @@
 import array
 import json
 import math
+import os
 import re
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -215,13 +218,19 @@ class MusicalArrangementEngine:
 class VocalProductionEngine:
     def render(self, source: Path, output: Path, plan: Plan, layer: Layer,
                analysis: Analysis) -> None:
+        lead = layer.track == "lead"
+        deep_filter = os.getenv("TWNN_DEEPFILTER_BINARY") if lead and plan.noise_reduction_db else None
+        dasp = os.getenv("TWNN_DASP_PYTHON") if lead else None
         filters = [f"atrim=start={layer.start}:end={layer.end}", "asetpts=PTS-STARTPTS",
                    f"highpass=f={plan.highpass}"]
-        if layer.track == "lead":
-            if plan.noise_reduction_db:
+        conditioning = 0
+        if lead:
+            if plan.noise_reduction_db and not deep_filter:
                 filters.append(f"afftdn=nr={plan.noise_reduction_db}:nf=-45")
-            filters += [f"equalizer=f=3300:t=q:w=1:g={plan.presence_db}",
-                        f"acompressor=threshold=0.09:ratio={plan.compression}:attack=12:release=120:makeup=1.6"]
+            conditioning = len(filters)
+            if not dasp:
+                filters += [f"equalizer=f=3300:t=q:w=1:g={plan.presence_db}",
+                            f"acompressor=threshold=0.09:ratio={plan.compression}:attack=12:release=120:makeup=1.6"]
             if plan.ambience:
                 filters.append(f"aecho=0.85:0.9:{plan.echo_ms}|{plan.echo_tail_ms}:{plan.ambience}|{plan.ambience / 2}")
         elif layer.track == "adlibs":
@@ -237,7 +246,31 @@ class VocalProductionEngine:
         delay = layer.delay_ms + round(layer.start * 1000)
         if delay:
             filters.append(f"adelay={delay}:all=1")
-        ffmpeg("-i", source, "-af", ",".join(filters), "-c:a", "pcm_s16le", output)
+        with ExitStack() as cleanup:
+            if deep_filter:
+                directory = Path(cleanup.enter_context(TemporaryDirectory()))
+                model = os.getenv("TWNN_DEEPFILTER_MODEL")
+                args = [deep_filter, "-D", "-a", str(plan.noise_reduction_db), "-o", str(directory)]
+                if model:
+                    args.extend(["-m", model])
+                command([*args, str(source)], timeout=240)
+                denoised = directory / source.name
+                if not denoised.is_file():
+                    raise ValueError("DeepFilterNet did not return a cleaned vocal.")
+                difference = abs(AudioAnalysisEngine().duration(denoised) - analysis.duration)
+                if difference > .05:
+                    raise ValueError("DeepFilterNet output timing differs from the source.")
+                source = denoised
+            if dasp:
+                directory = Path(cleanup.enter_context(TemporaryDirectory()))
+                conditioned, processed = directory / "conditioned.wav", directory / "processed.wav"
+                ffmpeg("-i", source, "-af", ",".join(filters[:conditioning]), "-c:a", "pcm_f32le", conditioned)
+                command([dasp, "-m", "backend.dasp_runner", str(conditioned), str(processed),
+                         str(plan.presence_db), str(plan.compression)], timeout=240)
+                source = processed
+                filters = filters[conditioning:]
+            effects = ["-af", ",".join(filters)] if filters else []
+            ffmpeg("-i", source, *effects, "-c:a", "pcm_s16le", output)
 
 
 class Channel(BaseModel):
@@ -290,6 +323,13 @@ class MasteringEngine:
     def master(self, source: Path, output: Path, target: float = -16) -> None:
         ffmpeg("-i", source, "-af", f"loudnorm=I={target}:TP=-1.8:LRA=9,aresample=48000,alimiter=limit=0.84:level=0",
                "-c:a", "pcm_s24le", output)
+
+    def match_reference(self, source: Path, reference: Path, output: Path, interpreter: str) -> None:
+        with TemporaryDirectory() as directory:
+            matched = Path(directory) / "matched.wav"
+            command([interpreter, "-m", "backend.matchering_runner", str(source),
+                     str(reference), str(matched)], timeout=240)
+            ffmpeg("-i", matched, "-ar", str(RATE), "-ac", "2", "-c:a", "pcm_s24le", output)
 
     def attenuate(self, source: Path, output: Path, adjustment_db: float) -> None:
         ffmpeg("-i", source, "-af", f"volume={adjustment_db:.3f}dB", "-c:a", "pcm_s24le", output)

@@ -69,3 +69,5 @@ Set `TWNN_TEST_URL` to test a different listening address. The script prints the
 - Masters store measured loudness and true peak. The app can apply one bounded attenuation pass when peak headroom is insufficient.
 - Explicit style approval controls the default for new projects. ACE-Step requests can carry duration, tempo and key hints without transferring source audio.
 - The candidate remains on the integration branch. Actual ACE-Step XL Base inference, specialized third-party engines, and physical iPhone behavior remain open.
+
+The CPU review candidate ran optional DeepFilterNet cleanup, DASP-PyTorch lead EQ and compression, and Matchering reference mastering in one recorded-voice production test. These providers are independently installed and enabled. The standard app still installs the FFmpeg pipeline. The ACE-Step XL Base test requires available free inference hardware.

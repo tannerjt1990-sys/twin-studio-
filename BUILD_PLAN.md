@@ -53,6 +53,12 @@ Use an FFmpeg build with FFprobe, libmp3lame and the Rubber Band filter. The app
 
 Set `TWNN_MUSICAL_ANALYSIS=1` with Compose to install and enable optional Librosa tempo detection for imported instrumentals. For a host installation, first run `.venv/bin/pip install -r requirements-music.lock`. The estimated tempo sets delay subdivisions when a beat grid is detected.
 
+The optional CPU DSP providers run in separate processes. Use absolute paths on the FastAPI host. The default Docker image continues to use FFmpeg.
+
+- `TWNN_DEEPFILTER_BINARY` points to the executable from [DeepFilterNet v0.5.6](https://github.com/Rikorose/DeepFilterNet/releases/tag/v0.5.6). The tested Linux x86-64 musl binary has SHA-256 `70775e251eee44c0f2451a1e833326cf8bcbbe304d3e7cd12851e6fce72ef7da`. Its embedded model is used unless `TWNN_DEEPFILTER_MODEL` is set. It runs when the plan requests noise reduction.
+- `TWNN_DASP_PYTHON` points to the Python executable in a separate virtual environment. Install with `pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-dasp.lock`. It runs lead presence EQ and compression.
+- `TWNN_MATCHERING_PYTHON` points to the Python executable in a separate virtual environment. Install with `pip install -r requirements-matchering.lock`. It runs when the project has a reference the owner is authorized to use.
+
 The CPU studio runs on its own. Generation has its own worker and imports the result as an instrumental source. The generation flow uses text conditioning. Tempo and key alignment to a freestyle require further implementation and verification.
 
 ## Release checks still required
