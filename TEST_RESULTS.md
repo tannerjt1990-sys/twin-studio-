@@ -56,3 +56,5 @@ Add `--layers` to the production-smoke command and choose a separate output dire
 ### Free inference constraints
 
 The Cloud host has no NVIDIA device. The [official free ACE-Step 1.5 Space](https://huggingface.co/spaces/ACE-Music/Ace-Step-v1.5) reported ZeroGPU hardware and only `acestep-v15-xl-turbo` in its model selector on inspection. XL Base and the music LM have not run end to end. Specialized DeepFilterNet, DASP-PyTorch, and Matchering integrations, beat-phase alignment, and listening sign-off with an artist performance remain open. The wired CPU fallback uses FFmpeg and Rubber Band. No paid resources were added.
+
+A separate [XL Base community demo](https://huggingface.co/spaces/DXMatrix/acestep-v15-xl-base-demo) reported `PAUSED`, no current GPU hardware, and HTTP 503 at its Gradio API. It supplied no generation evidence.
