@@ -1,5 +1,4 @@
 """Replaceable CPU production engines. All render inputs come from validated plans."""
-import array
 import json
 import math
 import re
@@ -7,6 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Annotated, Literal, Protocol
 
+import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 RATE = 48000
@@ -55,23 +55,24 @@ class AudioAnalysisEngine:
         return float(json.loads(result)["format"]["duration"])
 
     def analyze(self, source: Path) -> Analysis:
-        samples = array.array("h", ffmpeg("-i", source, "-ar", "8000", "-ac", "1",
-                                         "-f", "s16le", "pipe:1"))
+        samples = np.frombuffer(ffmpeg("-i", source, "-ar", "8000", "-ac", "1", "-f", "s16le", "pipe:1"),
+                                dtype="<i2").astype(np.float64) / 32768
         duration = len(samples) / 8000
         width = max(1, math.ceil(len(samples) / 180))
-        peaks = [round(max(map(abs, samples[i:i + width])) / 32768, 4)
-                 for i in range(0, len(samples), width)]
-        rms = math.sqrt(sum(s*s for s in samples) / max(1, len(samples))) / 32768
+        padded = np.pad(np.abs(samples), (0, -len(samples) % width))
+        peaks = [round(float(p), 4) for p in padded.reshape(-1, width).max(axis=1)] if len(samples) else []
+        rms = float(np.sqrt(np.mean(samples ** 2))) if len(samples) else 0.0
         threshold = max(.005, rms * .37)
+        block = 2000
+        padded = np.pad(np.abs(samples), (0, -len(samples) % block))
+        active = padded.reshape(-1, block).sum(axis=1) / block > threshold if len(samples) else np.array([], bool)
         ranges = []
         start = None
-        block = 2000
-        for index in range(0, len(samples), block):
-            active = sum(abs(s) for s in samples[index:index + block]) / block / 32768 > threshold
-            time = index / 8000
-            if active and start is None:
+        for index, on in enumerate(active):
+            time = index * block / 8000
+            if on and start is None:
                 start = time
-            if not active and start is not None:
+            if not on and start is not None:
                 ranges.append((start, time))
                 start = None
         if start is not None:
@@ -215,6 +216,23 @@ class Channel(BaseModel):
 
 
 DEFAULT_GAIN = dict(zip(TRACKS, (1, .12, .15, .24, .11, .19, .62)))
+
+
+def default_gain(track: str, sources: dict, stem: Path | None = None) -> float:
+    """First-mix channel gain (ENGINE_CONTRACT.md section 3).
+
+    Level-matched sources carry `suggested_gain`. For a produced vocal stem, the gain brings the
+    stem back to the vocal loudness target after the vocal chain, so vocals sit about 4 dB over
+    the beat in every style. Mixing runs in floating point, so a gain above 1 cannot clip."""
+    suggested = sources.get(track, {}).get("suggested_gain")
+    if suggested is None:
+        return DEFAULT_GAIN.get(track, 1)
+    if track != "instrumental" and stem is not None and stem.is_file():
+        from . import vocal_cleanup
+        loudness = vocal_cleanup.integrated_loudness(vocal_cleanup.read_audio(stem, 2))
+        if loudness > -60:
+            return round(float(np.clip(10 ** ((vocal_cleanup.VOCAL_TARGET_LUFS - loudness) / 20), .25, 2)), 3)
+    return float(suggested)
 
 
 class MixingEngine:

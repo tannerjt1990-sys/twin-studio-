@@ -22,3 +22,13 @@ Verified upstream repository metadata, API documentation and published model car
 Fixture used during verification was the JFK speech excerpt from [whisper.cpp](https://github.com/ggml-org/whisper.cpp/blob/master/samples/jfk.wav), plus a generated 110 Hz tone. Test audio and artist recordings are excluded from the repository and container image.
 
 [Boto3 and Botocore](https://github.com/boto/boto3) are Apache-2.0 components used by the optional server-side Supabase Storage adapter. Versions are pinned in `requirements.lock`.
+
+## Audio engine additions (Claude, 2026-12-11)
+
+| Upstream | License | Use |
+|---|---|---|
+| [NumPy 2.2.6](https://github.com/numpy/numpy) | BSD-3-Clause | Runtime dependency of `backend/vocal_cleanup.py` (loudness, limiter, bleed removal). Pinned in `requirements.lock`. |
+| [espeak-ng](https://github.com/espeak-ng/espeak-ng) | GPL-3.0-or-later | Test-only. Generates synthetic speech for `tests/audio` fixtures. Not installed in the Docker image and not distributed with the studio. |
+| [pytest](https://github.com/pytest-dev/pytest), [HTTPX](https://github.com/encode/httpx) | MIT, BSD-3-Clause | Test-only tools for `tests/audio`. |
+
+The bleed remover, loudness meter (ITU-R BS.1770-4 K-weighting coefficients) and limiter are original code in this repository. No model weights are used.

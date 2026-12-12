@@ -18,3 +18,4 @@ python-dateutil==2.9.0.post0
 s3transfer==0.16.1
 six==1.17.0
 urllib3==2.8.0
+numpy==2.2.6

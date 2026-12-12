@@ -32,7 +32,7 @@ P1
 6. **C6 Interruption recovery:** handle track `ended` and `mute`, `navigator.audioSession` state `interrupted`, and `visibilitychange` to hidden. Stop the recorder, save the partial take, and show a message.
 7. **C7 Versions:** `restore()` must not hide takes recorded after that version. A new take or nudge should mark the active mix stale instead of clearing `active`/`tracks`, so Export stays available.
 8. **C8 Headphone hint:** after mic permission, read `enumerateDevices()` input labels and listen for `devicechange` to preselect the mode.
-9. **C9 Measured sync:** when a take's `sync.method` is `measured`, show "Synced from beat". Offer `sync.latency_hint_ms` as the headphone latency setting.
+9. **C9 Measured sync:** when a take's `sync.method` is `measured`, show "Synced from beat". Offer to add `sync.correction_ms` to the current latency setting.
 10. **C10 CI:** GitHub Actions workflow running the frontend build, `pytest` (including Claude's `tests/audio` once merged), and Playwright Chromium + WebKit smoke tests on push and PR.
 11. **C11:** Change the producer hint text so it lists only instructions that work today (brighter, darker or warmer, more reverb, dry, drop the beat at 0:30).
 12. **C12 Deploy:** after both branches merge, deploy `main` to Railway and confirm `/api/health`.

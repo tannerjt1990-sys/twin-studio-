@@ -58,12 +58,11 @@ Existing fields stay: `url`, `duration`, `peaks`, `offset`, `name`, `original_ur
 `sync`:
 
 ```json
-{"method": "measured", "offset": 3.1825, "estimated_offset": 3.141,
- "difference_ms": 41.5, "latency_hint_ms": 42}
+{"method": "measured", "offset": 3.1825, "estimated_offset": 3.141, "correction_ms": 41.5}
 ```
 
-- `method` is `measured` when the offset came from the beat inside the take, otherwise `estimated` (the UI's `offset`).
-- `latency_hint_ms` is how far the UI estimate was off. The UI can offer it as the headphone latency setting.
+- `method` is `measured` when the offset came from the beat inside the take (confidence ≥ 0.6), otherwise `estimated` (the UI's `offset`, unchanged) and `correction_ms` is `null`.
+- `correction_ms` is how far the UI's estimate was off. Adding it to the current latency setting calibrates that setting for this phone and route.
 
 ### Instrumental metadata
 
@@ -76,7 +75,9 @@ Adds `loudness` and `suggested_gain`. The beat file itself is not changed, so th
 
 ## 3. Production
 
-`produce()` reads each vocal's `url` (cleaned or level-matched) and uses each source's `suggested_gain` for the first mix. Remix keeps the artist's channel gains.
+`produce()` reads each vocal's `url` (cleaned or level-matched). First-mix gains: the beat uses its `suggested_gain`; each produced vocal stem gets the gain that returns it to −16 LUFS after the vocal chain (`engines.default_gain`), so vocals sit about 4 dB over the beat. Projects made before this contract keep the old fixed gains. Remix keeps the artist's channel gains.
+
+Processing time: the cleanup runs inside the upload request and takes about 0.12 × the take length on 2 vCPU (3-minute take ≈ 22 s). Moving it to a background job is a planned follow-up.
 
 ## 4. Media files
 
@@ -91,3 +92,4 @@ A lane will hold an ordered list of clips: `{id, take_id, start, offset_in_take,
 | Date | Change | Agreed by |
 |---|---|---|
 | 2026-12-11 | Initial contract | Claude (proposed), Codex (pending) |
+| 2026-12-11 | `latency_hint_ms` replaced by `correction_ms`; produced vocal gains from stem loudness | Claude (proposed), Codex (pending) |

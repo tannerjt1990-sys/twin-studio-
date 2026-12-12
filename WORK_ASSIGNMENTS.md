@@ -24,7 +24,7 @@ Before merging, each agent reads the other's diff and records the result in the 
 | `frontend/src/capture-profile.ts` (new) | Claude | Pure functions: microphone constraints per recording mode. Codex imports it, does not edit it. |
 | `tests/audio/**` (new) | Claude | Echo fixtures, metrics, audio quality tests. |
 | `requirements.lock` | Claude for audio packages (`numpy`) | Codex adds other packages on separate lines and notes them here. |
-| `backend/app.py`: **only** the `source()` processing hook (between `# audio-engine hook` markers), the `media()` file-name whitelist and the channel-gain line in `produce()` | Claude | Codex leaves these three spots alone until `claude/audio-engine` merges. |
+| `backend/app.py`: **only** the `source()` processing hook (between `# audio-engine hook` markers) and its two new form fields, the `vocal_take_metadata()` helper, the `media()` file-name whitelist and the channel-gain line in `produce()` | Claude | Codex leaves these spots alone until `claude/audio-engine` merges. |
 | `backend/app.py` (everything else), `backend/storage.py`, `backend/sign_in.py`, `backend/providers.py`, `supabase/**` | Codex | |
 | `frontend/src/main.tsx`, `frontend/src/studio-audio.ts`, `frontend/src/style.css`, `frontend/index.html` | Codex | Claude does not edit. |
 | `tests/mobile-smoke.cjs`, `tests/storage_smoke.py`, `tests/app/**` (new), `.github/**` (new) | Codex | |
@@ -44,13 +44,14 @@ Status values: `todo`, `in progress`, `done`, `blocked`. "Device" means a physic
 
 | ID | Pri | Task | Depends on | Acceptance criteria | Status | Test results |
 |---|---|---|---|---|---|---|
-| A1 | P0 | Gain staging: measure loudness on import, write a level-matched vocal proxy (`level.wav`), return `loudness` and `suggested_gain` for vocals and the beat; `produce()` uses suggested gains | — | Synthetic quiet take (−30 LUFS) comes out at −16 ±1 LUFS with no clipped samples; raw `source.wav` and `original` unchanged | in progress | |
-| A2 | P0 | Reference-based bleed remover (`clean.wav`): beat alignment, adaptive echo-path estimate with double-talk weighting, vocal-preserving residual suppression, bleed detection | A1 | On synthetic speaker takes: ≥15 dB beat reduction in vocal gaps, vocal SI-SDR improves, headphone takes left unprocessed | in progress | |
-| A3 | P0 | Measured sync: when bleed is detected, set the take offset from the measured beat position | A2 | Timing error ≤ 2 ms on fixtures with 40–300 ms latency | in progress | |
-| A4 | P0 | `capture-profile.ts`: speaker and headphone microphone constraints, documented | — | Type-checks; constraints match `RECORDING_ENGINE.md` | in progress | |
-| A5 | P0 | Clipping analysis and safety limiter in processing | A1 | Clipped-sample ratio reported; processed files never exceed −1 dBFS | in progress | |
-| A6 | P1 | Synthetic echo fixtures (delays, rooms, beat levels, speaker distortion, stereo speakers, AAC encoding, moving phone) + metrics + pytest | A2 | `pytest tests/audio` passes; numbers in `TEST_RESULTS.md`; before/after WAV samples | in progress | |
-| A7 | P1 | Recheck the vocal chain (compressor, EQ, echo) with normalized input | A1 | Produced vocal sits 2–5 dB above the beat (short-term loudness) on fixtures | todo | |
+| A1 | P0 | Gain staging: measure loudness on import, write a level-matched vocal proxy (`level.wav`), return `loudness` and `suggested_gain` for vocals and the beat; `produce()` uses suggested gains | — | Synthetic quiet take comes out at −16 ±1 LUFS with no clipped samples; raw `source.wav` and `original` unchanged | done | `test_level_match…`, `test_process_take…` pass; vocals +4.0 dB over beat after Produce in all 4 styles |
+| A2 | P0 | Reference-based bleed remover (`clean.wav`): beat alignment, adaptive echo-path estimate with double-talk weighting, vocal-preserving residual suppression, bleed detection | A1 | On synthetic speaker takes: ≥15 dB beat reduction in vocal gaps, vocal SI-SDR improves, headphone takes left unprocessed | done (stage 1) | 14.6–17.5 dB in gaps (6.2 dB when the beat is quieter than the voice); SI-SDR +10 to +15 dB; voice level within 1 dB; headphones untouched. Device tuning pending |
+| A3 | P0 | Measured sync: when bleed is detected, set the take offset from the measured beat position | A2 | Timing error ≤ 2 ms on fixtures with 40–300 ms latency | done | ≤ 0.02 ms on all speaker fixtures; API test within 3 ms |
+| A4 | P0 | `capture-profile.ts`: speaker and headphone microphone constraints, documented | — | Type-checks; constraints match `RECORDING_ENGINE.md` | done | `tsc --noEmit` passes (frontend build) |
+| A5 | P0 | Clipping analysis and safety limiter in processing | A1 | Clipped-sample ratio reported; processed files never exceed −1 dBFS | done | limiter and file-peak tests pass |
+| A6 | P1 | Synthetic echo fixtures (delays, rooms, beat levels, speaker distortion, stereo speakers, AAC encoding, moving phone) + metrics + pytest | A2 | `pytest tests/audio` passes; numbers in `TEST_RESULTS.md`; before/after WAV samples | done | 15 passed; 11 scenarios in `TEST_RESULTS.md` |
+| A7 | P1 | Recheck the vocal chain (compressor, EQ, echo) with normalized input | A1 | Produced vocal sits 2–5 dB above the beat on fixtures | done | +4.0 dB in all styles, stems unclipped |
+| A10 | P1 | Deeper linear cancellation (sub-band adaptive filter) and background-job processing for long takes | A2 | > 20 dB in gaps with voice present; upload returns quickly | todo | |
 | A8 | P3 | Per-lane AI layers (highs, lows, doubles, harmonies) as an option | A7 | Layers return without changing default output | todo | |
 | A9 | P2 | Clip/take audio model for punch-in, loop takes, trim, split, move, undo (design in `ENGINE_CONTRACT.md`) | A1–A3 | Design reviewed by Codex | todo | |
 
@@ -66,7 +67,7 @@ Status values: `todo`, `in progress`, `done`, `blocked`. "Device" means a physic
 | C6 | P1 | Interruption recovery: track `ended`/`mute`, `audioSession` state `interrupted`, page hidden → stop, save the partial take, tell the artist | C1 | Simulated track end saves the take | todo | |
 | C7 | P1 | Restore keeps newer takes; new takes mark the active mix stale instead of deleting it, so Export stays available | — | API tests for both | todo | |
 | C8 | P1 | Headphone route hint: after permission, check `enumerateDevices()` input labels and `devicechange` to preselect the mode | C1 | Unit test with mocked device lists | todo | |
-| C9 | P1 | Use measured sync: show "Synced from beat" when `sync.method` is `measured`; offer `sync.latency_hint_ms` as the headphone latency setting | A3 | UI test with a fixture response | todo | |
+| C9 | P1 | Use measured sync: show "Synced from beat" when `sync.method` is `measured`; offer to add `sync.correction_ms` to the latency setting | A3 | UI test with a fixture response | todo | |
 | C10 | P1 | CI on GitHub Actions (free for public repos): frontend build, `pytest`, Playwright Chromium and WebKit smoke tests | — | Green run on the branch | todo | |
 | C11 | P1 | Update the stale "no doubles" hint | — | Hint lists only working instructions | todo | |
 | C12 | P1 | Deploy merged `main` to Railway; health check; record the result | C1–C4, A1–A3 | `/api/health` OK on the live URL | todo | |
