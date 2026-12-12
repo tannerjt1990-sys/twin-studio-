@@ -1,6 +1,6 @@
 # TWNN Studio engine contract
 
-Version 1 describes the integration baseline from `main` at `b971ce7`. Changes to signatures, job payloads, persisted project fields, or media formats go through a contract review before either branch depends on them.
+Version 2 extends the integration baseline from `main` at `b971ce7`. Changes to signatures, job payloads, persisted project fields, or media formats go through a contract review before either branch depends on them.
 
 ## Ownership and branches
 
@@ -22,15 +22,15 @@ The existing Pydantic models and Python signatures are authoritative. They also 
 | Producer | `ProducerProvider.plan(analysis, style, instruction)` | Return a validated `Plan`. The HTTP chat adapter uses structured choices and local executable defaults. The provider returns decisions and does not render audio. |
 | Vocal rendering | `VocalProductionEngine.render(source, output, plan, layer, analysis)` | Create one WAV stem. `Layer.start` and `Layer.end` are seconds within that source. Pitch is semitones, delay is milliseconds, and pan is normalized to −1…1. Uploaded vocal timeline placement stays in the project offset and is applied once in the mixer. |
 | Beat processing | `MusicalArrangementEngine.arrange(source, output, cut)` | Create one instrumental WAV. The optional planned cut uses absolute seconds on the instrumental. |
-| Accompaniment | `ArrangementProvider.generate(style, description, destination)` | Write a new decodable instrumental. The current adapter sends text to an external ACE-Step server. Audio-conditioned generation needs a reviewed extension to this interface. |
+| Accompaniment | `ArrangementProvider.generate(style, description, destination, *, hints=None)` | Write a new decodable instrumental. The adapter sends text and optional duration, tempo, and key hints. It sends no recording audio. Phase alignment and audio-conditioned generation require separate work. |
 | Mixing | `MixingEngine.mix(stems, channels, output, offsets=None)` | Mix by stable track ID. Channel gains are linear. A muted channel stays silent when soloed. Positive offsets add silence and negative offsets trim the leading portion for the mix. The premaster is 48 kHz stereo float PCM. |
 | Mastering | `MasteringEngine.master(source, output, target)` and `mp3(source, output)` | Write 48 kHz 24-bit PCM WAV and a 256 kbps MP3. `target` is a loudness target in LUFS. |
-| Quality control | `QualityControlEngine.verify(source)` | Verify duration and full decode. Automated listening, clipping and intelligibility assessment need a separate engine extension. |
-| Preference memory | `MusicalPreferenceMemory.get(owner)` and `remember(owner, style)` | Current implementation persists the last successful style per workspace. Artist approval and iteration require a reviewed feedback contract. |
+| Quality control | `QualityControlEngine.verify(source)` | Verify duration and full decode and measure integrated LUFS and true peak. The app can apply one measured peak attenuation pass before encoding. Automated listening and intelligibility assessment remain separate. |
+| Preference memory | `MusicalPreferenceMemory.get(owner)` and `remember(owner, style)` | Uses the last successful style until the artist explicitly approves a default for new projects. |
 
 Source bytes are append-only. The app owns project directories, object keys, SQLite records and version snapshots. Render into the output paths provided by the app, and leave input media unchanged. Deliver real audio bytes or raise a descriptive exception. A failed render should not replace the active mix. The app applies bounded model parameters and validates external provider output before execution.
 
-Current production processes each recorded vocal as a lead and preserves its timeline position. The engine can describe additional layers. The next shared layer integration should introduce explicit artist-approved generated stems with independent track IDs, media, channel state and version membership. Preserve the existing user-added track arrangement and legacy version playback.
+Current production processes each recorded vocal as a lead and preserves its timeline position. Optional generated layers inherit the chosen vocal’s arrangement offset and have separate media and mixer channels. A production keeps only the requested roles the validated plan provides. Manual arrangement lanes, original media, and legacy versions remain compatible.
 
 ## Application API
 
@@ -43,3 +43,9 @@ Current production processes each recorded vocal as a lead and preserves its tim
 ## Handoff acceptance
 
 Provide a reproducible command, dependency and model revisions, license sources, fixture provenance, and playable input and output. Include duration, format, intelligibility or quality limits, and any genuine runtime blocker. Generation stays opt-in until a compatible provider has produced and passed verification on real audio. Keep the existing CPU pipeline available throughout integration.
+
+## Version 2 additions
+
+Production accepts optional generated_layers (up to five known roles) and layer_source (a recorded vocal track ID). When omitted, the request uses the first recorded vocal for analysis and adds no generated stems. Each generated stem includes its generated_from track ID and is independently playable and mixable. Completed versions may contain quality, analysis, generated_layers, and layer_source. The analysis can include first-12-second vocal pitch and voiced fraction when Librosa is enabled.
+
+POST /api/projects/{project}/versions/{version}/approve remembers that version’s style for new projects. This does not preselect generated tracks. Mixer requests allow up to 23 channels, including optional stems.

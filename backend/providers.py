@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .engines import Analysis, ExecutiveProducerEngine, Plan, Style
+from .engines import AccompanimentHints, Analysis, ExecutiveProducerEngine, Plan, Style
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -111,9 +111,12 @@ class AceArrangement:
         self.model = model
         self.language_model = language_model
 
-    def generate(self, style: Style, description: str, destination: Path) -> None:
+    def generate(self, style: Style, description: str, destination: Path,
+                 *, hints: AccompanimentHints | None = None) -> None:
+        metadata = hints.model_dump(exclude_none=True) if hints else {}
         try:
             task = self.server.json("/release_task", {
+                **metadata,
                 "task_type": "text2music", "audio_format": "wav", "batch_size": 1,
                 "model": self.model, "lyrics": "[Instrumental]",
                 "prompt": f"{style} instrumental accompaniment, no vocals. {description}",

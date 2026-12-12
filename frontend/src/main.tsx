@@ -10,12 +10,18 @@ const knownTracks = [
   ['lows', 'Lows', '#a48bfa', AudioLines, .15],
   ['doubles', 'Doubles', '#5da4fa', Layers3, .24],
   ['harmonies', 'Harmonies', '#4bd5ae', Music2, .11],
-  ['adlibs', 'Ad-libs', '#f581bd', Radio, .19],
+  ['adlibs', 'Generated ad-libs', '#f581bd', Radio, .19],
   ['instrumental', 'Instrumental', '#e8cd65', Guitar, .62],
 ] as const
 const trackRoles = ['Verse 1', 'Verse 2', 'Verse 3', 'Hook', 'Ad-libs'] as const
 type TrackRole = typeof trackRoles[number]
 type TrackLane = {id: string; label: TrackRole}
+const layerOptions = [
+  ['highs', 'Highs'], ['lows', 'Lows'], ['doubles', 'Doubles'],
+  ['harmonies', 'Harmonies'], ['adlibs', 'Ad-libs'],
+] as const
+type GeneratedLayer = typeof layerOptions[number][0]
+type Quality = {integrated_lufs: number | null; true_peak_dbtp: number | null; peak_adjustment_db: number}
 const instrumental = knownTracks[6]
 const styles = [
   ['Clean', 'Crisp & balanced', Activity],
@@ -26,7 +32,7 @@ const styles = [
 type Style = typeof styles[number][0]
 type Media = {url: string; peaks: number[]; duration: number; offset?: number; name?: string}
 type Channel = {track: string; gain: number; mute: boolean; solo: boolean}
-type Version = {id: string; style: Style; master: Media; mp3: string; channels: Channel[]; instruction: string}
+type Version = {id: string; style: Style; master: Media; mp3: string; channels: Channel[]; instruction: string; quality?: Quality; generated_layers?: GeneratedLayer[]; layer_source?: string}
 type Project = {id: string; title: string; style: Style; lanes?: TrackLane[]; sources: Record<string, Media>; tracks: Record<string, Media>; active: Version | null; versions: Version[]}
 const jobStageLabels: Record<string, string> = {
   queued: 'Waiting for an audio worker…',
@@ -73,6 +79,7 @@ function Wave({peaks, color}: {peaks: number[]; color: string}) {
 function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [project, setProject] = useState<Project | null>(null)
+  const [approvedStyle, setApprovedStyle] = useState<Style | null>(null)
   const [style, setStyle] = useState<Style>('Clean')
   const [channels, setChannels] = useState(() => starterChannels())
   const [selected, setSelected] = useState('instrumental')
@@ -81,6 +88,8 @@ function App() {
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
+  const [generatedLayers, setGeneratedLayers] = useState<GeneratedLayer[]>([])
+  const [layerSource, setLayerSource] = useState('')
   const [prompt, setPrompt] = useState('')
   const [dirty, setDirty] = useState(false)
   const [drawer, setDrawer] = useState<'projects'|'help'|'tracks'|'settings'|'headphones'|null>(null)
@@ -159,7 +168,11 @@ function App() {
       (keepVocalLevels ? previous.find(c => c.track === channel.track) :
         next.active?.channels.find(c => c.track === channel.track)) || channel))
     setSelected(previous => arrangementTracks(next).some(track => track[0] === previous) ? previous : 'instrumental')
-    if (project?.id !== next.id) setPosition(0)
+    if (project?.id !== next.id) {
+      setPosition(0)
+      setGeneratedLayers(next.active?.generated_layers ?? [])
+      setLayerSource(next.active?.layer_source ?? '')
+    }
   }
 
   useEffect(() => {
@@ -360,7 +373,12 @@ function App() {
 
   const produce = () => task('Producing your song…', async () => {
     if (!project) return
-    sync(await waitForJob(project, '/jobs/produce', {style, instruction:prompt}))
+    sync(await waitForJob(project, '/jobs/produce', {
+      style,
+      instruction:prompt,
+      generated_layers:generatedLayers,
+      layer_source:generatedLayers.length && project.sources[layerSource] ? layerSource : undefined,
+    }))
     setMode('Produced')
   })
 
@@ -579,7 +597,36 @@ function App() {
             <p>{project?.sources.reference ? project.sources.reference.name : 'Choose audio you have permission to use. The master will use its measured loudness as a guide.'}</p>
             {available && <button className="subtle-button" disabled={!ready || !!busy || recording} onClick={() => void generate()}><Music2 size={14}/> Generate instrumental</button>}
           </details>
+          <details className="producer-options"><summary>Generated vocal layers</summary>
+            <fieldset className="layer-options" disabled={!hasVocals || !!busy || recording}>
+              <legend>Layers to add</legend>
+              {layerOptions.map(([id, label]) => <label key={id}>
+                <input type="checkbox" checked={generatedLayers.includes(id)} onChange={event => {
+                  const checked = event.target.checked
+                  setGeneratedLayers(previous => checked ? [...previous, id] : previous.filter(item => item !== id))
+                }}/>{label}
+              </label>)}
+              {!!generatedLayers.length && <label className="layer-source">Source vocal
+                <select value={project?.sources[layerSource] ? layerSource : ''} onChange={event => setLayerSource(event.target.value)}>
+                  <option value="">First recorded vocal</option>
+                  {tracks.filter(([id]) => id !== 'instrumental' && project?.sources[id]).map(([id, label]) =>
+                    <option key={id} value={id}>{label}</option>)}
+                </select>
+              </label>}
+            </fieldset>
+          </details>
           <button className="produce-button" disabled={!hasVocals || !!busy || recording} onClick={() => void produce()}><Sparkles size={18}/> Produce My Song</button>
+          {project && active && <div className="approval-action">
+            {approvedStyle === active.style ? <span role="status">{approvedStyle} is your default style.</span>
+              : <button className="subtle-button" disabled={!!busy || recording} onClick={() => void task('Saving your preference…', async () => {
+                const result = await api<{style: Style}>(`/projects/${project.id}/versions/${active.id}/approve`, 'POST')
+                setApprovedStyle(result.style)
+              })}>Use this style in new projects</button>}
+          </div>}
+          {active?.quality && <p className="master-measurement">
+            {active.quality.integrated_lufs === null ? 'Master loudness below measurement range'
+              : `${active.quality.integrated_lufs.toFixed(1)} LUFS · ${active.quality.true_peak_dbtp?.toFixed(1) ?? '—'} dBTP`}
+          </p>}
           <p className="produce-note"><Headphones size={13}/>{hasVocals ? 'Your original takes are preserved.' : 'Record or upload a vocal to get started.'}</p>
         </div>
         <section className="versions"><h3><Clock3 size={16}/> Version history</h3>
@@ -587,6 +634,8 @@ function App() {
             sync(await api<Project>(`/projects/${project.id}/restore/${version.id}`, 'POST'))
             setMode('Produced')
             setPrompt(version.instruction)
+            setGeneratedLayers(version.generated_layers ?? [])
+            setLayerSource(version.layer_source ?? '')
           })}><span>{version.style} mix · v{project.versions.length-i}</span><small>{version.id===active?.id ? 'Active' : 'Restore'}</small></button></li>)}</ul> : <p>Produced mixes will appear here.</p>}
         </section>
       </aside>
@@ -624,7 +673,7 @@ function App() {
           if (!confirmDelete) {setConfirmDelete(true);return}
           void task('Deleting project…',async () => {
             await api(`/projects/${project.id}`,'DELETE')
-            stopPlayback();setProjects(list => list.filter(p=>p.id!==project.id));setProject(null);setChannels(starterChannels());setSelected('instrumental');setPosition(0);setDirty(false);setMode('Original');setPrompt('');setDrawer(null)
+            stopPlayback();setProjects(list => list.filter(p=>p.id!==project.id));setProject(null);setGeneratedLayers([]);setLayerSource('');setChannels(starterChannels());setSelected('instrumental');setPosition(0);setDirty(false);setMode('Original');setPrompt('');setDrawer(null)
           })
         }}>{confirmDelete ? `Permanently delete “${project.title}”` : 'Delete current project'}</button>}
       </> : <div className="help-copy"><p>Import a beat, add the vocal tracks you want, and drag the playhead to where you want to record. Select a vocal track before tapping Record. The beat plays while you record.</p><p>Use Arrangement to hear your takes together before producing. Select a clip to hear it by itself. Mute, solo, and volume also work in the arrangement preview. Export the rendered master as WAV or MP3.</p><p>The local producer understands brightness, warmth, reverb, delay, and dry vocals.</p></div>}

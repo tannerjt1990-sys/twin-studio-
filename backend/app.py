@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from .engines import (DEFAULT_GAIN, AudioAnalysisEngine, Channel, ExecutiveProducerEngine,
+from .engines import (AccompanimentHints, DEFAULT_GAIN, AudioAnalysisEngine, Channel, ExecutiveProducerEngine,
                       MasteringEngine, Layer, MixingEngine, MusicalArrangementEngine, Plan,
                       QualityControlEngine, RecordingEngine, Style, VocalProductionEngine)
 
@@ -67,6 +67,9 @@ with connect() as db:
         created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )""")
     db.execute("CREATE TABLE IF NOT EXISTS preferences (owner TEXT PRIMARY KEY, style TEXT NOT NULL)")
+    db.execute("""CREATE TABLE IF NOT EXISTS approved_preferences (
+        owner TEXT PRIMARY KEY, style TEXT NOT NULL
+    )""")
 
 
 @app.middleware("http")
@@ -139,9 +142,14 @@ class ProjectInput(BaseModel):
     title: str = Field(default="Untitled Session", min_length=1, max_length=80)
 
 
+GeneratedLayer = Literal["highs", "lows", "doubles", "harmonies", "adlibs"]
+
+
 class ProduceInput(BaseModel):
     style: Style = "Clean"
     instruction: str = Field(default="", max_length=800)
+    generated_layers: set[GeneratedLayer] = Field(default_factory=set, max_length=5)
+    layer_source: str | None = Field(default=None, max_length=40)
 
 
 class GenerateInput(BaseModel):
@@ -157,7 +165,7 @@ class TrackInput(BaseModel):
 
 
 class MixInput(BaseModel):
-    channels: list[Channel] = Field(min_length=1, max_length=18)
+    channels: list[Channel] = Field(min_length=1, max_length=23)
 
     @field_validator("channels")
     @classmethod
@@ -170,13 +178,23 @@ class MixInput(BaseModel):
 class MusicalPreferenceMemory:
     def get(self, owner: str) -> Style:
         with connect() as db:
-            row = db.execute("SELECT style FROM preferences WHERE owner=?", (owner,)).fetchone()
+            row = db.execute(
+                "SELECT COALESCE((SELECT style FROM approved_preferences WHERE owner=?), "
+                "(SELECT style FROM preferences WHERE owner=?), 'Clean') AS style",
+                (owner, owner),
+            ).fetchone()
         return row["style"] if row else "Clean"
 
     def remember(self, owner: str, style: Style) -> None:
         with connect() as db:
             db.execute("INSERT INTO preferences VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET style=excluded.style",
                        (owner, style))
+
+
+    def approve(self, owner: str, style: Style) -> None:
+        with connect() as db:
+            db.execute("INSERT INTO approved_preferences VALUES (?,?) "
+                       "ON CONFLICT(owner) DO UPDATE SET style=excluded.style", (owner, style))
 
 
 memory = MusicalPreferenceMemory()
@@ -368,11 +386,19 @@ def render_mix(request: Request, directory: Path, project: UUID, state: dict, ch
     mastering.master(mix, wav, target)
     mix.unlink()
     report_stage(request, "verifying")
-    QualityControlEngine().verify(wav)
+    qc = QualityControlEngine()
+    quality = qc.verify(wav)
+    peak = quality["true_peak_dbtp"]
+    if peak is not None and peak > -1:
+        corrected = folder / "master.corrected.wav"
+        mastering.attenuate(wav, corrected, -1.2 - peak)
+        corrected.replace(wav)
+        quality = qc.verify(wav) | {"peak_adjustment_db": round(-1.2 - peak, 2)}
     report_stage(request, "encoding")
     mastering.mp3(wav, mp3)
     prefix = f"/api/projects/{project}/media/{folder.name}"
-    return {"master": info(wav, prefix), "mp3": f"{prefix}/master.mp3", "target_lufs": target}
+    return {"master": info(wav, prefix), "mp3": f"{prefix}/master.mp3",
+            "target_lufs": target, "quality": quality}
 
 
 @app.post("/api/projects/{project}/produce")
@@ -384,17 +410,26 @@ def produce(request: Request, project: UUID, body: ProduceInput):
         vocal_ids = [track for track in vocal_ids if track in sources]
         if not vocal_ids:
             raise HTTPException(409, "Record or upload a vocal take first.")
+        layer_source = body.layer_source or vocal_ids[0]
+        if layer_source not in vocal_ids:
+            raise HTTPException(422, "Choose a recorded vocal as the source for generated layers.")
         report_stage(request, "analyzing")
-        first = stored_media(directory, sources[vocal_ids[0]]["url"])
+        first = stored_media(directory, sources[layer_source]["url"])
         first_analysis = analysis_engine.analyze(first)
         music = sources.get("instrumental", {}).get("music")
         if music:
             first_analysis.beat_bpm = music["bpm"]
+            first_analysis.instrumental_key = music.get("key")
+        if music_analysis:
+            first_analysis.vocal_profile = music_analysis.vocal_profile(first)
         report_stage(request, "planning")
         plan = Plan.model_validate(producer.plan(first_analysis, body.style, body.instruction))
         lead = Layer(track="lead", start=0, end=first_analysis.duration,
                      purpose="Process the recorded vocal while preserving the performance")
-        plan = plan.model_copy(update={"layers": [lead]})
+        generated = [layer for layer in plan.layers if layer.track in body.generated_layers]
+        if any(layer.start >= layer.end or layer.end > first_analysis.duration + .001 for layer in generated):
+            raise ValueError("The production engine requested a layer outside the recorded vocal.")
+        plan = plan.model_copy(update={"layers": [lead, *generated]})
         folder = directory / str(uuid4())
         folder.mkdir()
         prefix = f"/api/projects/{project}/media/{folder.name}"
@@ -403,12 +438,19 @@ def produce(request: Request, project: UUID, body: ProduceInput):
             tracks = {}
             for track in vocal_ids:
                 vocal = stored_media(directory, sources[track]["url"])
-                analyzed = first_analysis if track == vocal_ids[0] else analysis_engine.analyze(vocal)
+                analyzed = first_analysis if track == layer_source else analysis_engine.analyze(vocal)
                 layer = Layer(track="lead", start=0, end=analyzed.duration, purpose=lead.purpose)
                 output = folder / f"{track}.wav"
                 VocalProductionEngine().render(vocal, output, plan, layer, analyzed)
                 tracks[track] = info(output, prefix)
                 tracks[track]["offset"] = sources[track].get("offset", 0)
+            for layer in generated:
+                output = folder / f"{layer.track}.wav"
+                VocalProductionEngine().render(first, output, plan, layer, first_analysis)
+                tracks[layer.track] = info(output, prefix) | {
+                    "offset": sources[layer_source].get("offset", 0),
+                    "generated_from": layer_source,
+                }
             if "instrumental" in sources:
                 instrumental = stored_media(directory, sources["instrumental"]["url"])
                 output = folder / "instrumental.wav"
@@ -419,7 +461,10 @@ def produce(request: Request, project: UUID, body: ProduceInput):
             result = render_mix(request, directory, project, state, channels, folder)
             version = dict(id=folder.name, style=body.style, plan=plan.model_dump(),
                            instruction=body.instruction, tracks=tracks, sources=sources.copy(),
+                           analysis=first_analysis.model_dump(exclude={"peaks"}),
                            lanes=state.get("lanes", []).copy(),
+                           generated_layers=[layer.track for layer in generated],
+                           layer_source=layer_source if generated else None,
                            channels=[c.model_dump() for c in channels], **result)
             state["versions"].append(version)
             state["active"] = version
@@ -493,14 +538,15 @@ def queue_mix(request: Request, project: UUID, body: MixInput):
     return queue_audio(request, project, remix, body)
 
 
-def generation_job(job_id: str, request_owner: str, project: UUID, body: GenerateInput, prior_beat):
+def generation_job(job_id: str, request_owner: str, project: UUID, body: GenerateInput, prior_beat,
+                   hints: AccompanimentHints):
     try:
         import tempfile
 
         with tempfile.TemporaryDirectory(dir=DATA) as temp:
             raw = Path(temp) / "generated.wav"
             update_job(job_id, stage="generating")
-            arrangement.generate(body.style, body.description, raw)
+            arrangement.generate(body.style, body.description, raw, hints=hints)
             with lock_for(project), render_slots:
                 with connect() as db:
                     row = db.execute("SELECT state FROM projects WHERE id=? AND owner=?",
@@ -542,11 +588,20 @@ def generate(request: Request, project: UUID, body: GenerateInput):
     state, _ = load(request, project)
     if not arrangement:
         raise HTTPException(503, "No accompaniment provider is configured.")
+    sources = state["sources"]
+    prior_beat = sources.get("instrumental")
+    music = (prior_beat or {}).get("music", {})
+    vocal_end = max((clip["duration"] + clip.get("offset", 0) for name, clip in sources.items()
+                     if name not in {"instrumental", "reference"}), default=0)
+    hints = AccompanimentHints(
+        audio_duration=round(max(10, min(600, vocal_end)), 2) if vocal_end else None,
+        bpm=round(music["bpm"]) if music.get("bpm") else None,
+        key_scale=music.get("key"),
+    )
     if not generation_slot.acquire(blocking=False):
         raise HTTPException(409, "An accompaniment is already generating.")
     job_id = open_job(request, project)
-    generation_worker.submit(generation_job, job_id, request.state.owner, project, body,
-                             state["sources"].get("instrumental"))
+    generation_worker.submit(generation_job, job_id, request.state.owner, project, body, prior_beat, hints)
     return {"job": job_id}
 
 
@@ -570,6 +625,17 @@ def job_status(request: Request, project: UUID, job: UUID):
     state, _ = load(request, project)
     return {"status": status, "stage": stage, "error": error,
             "project": state if status == "complete" else None}
+
+
+@app.post("/api/projects/{project}/versions/{version}/approve")
+def approve_style(request: Request, project: UUID, version: UUID):
+    with lock_for(project):
+        state, _ = load(request, project)
+        selected = next((item for item in state["versions"] if item["id"] == str(version)), None)
+        if selected is None:
+            raise HTTPException(404, "Version not found.")
+        memory.approve(request.state.owner, selected["style"])
+        return {"style": selected["style"]}
 
 
 @app.post("/api/projects/{project}/restore/{version}")

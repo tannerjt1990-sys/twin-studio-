@@ -77,9 +77,9 @@ def probe(path: Path):
 
 
 
-def pcm(path: Path, start: str = "0") -> bytes:
+def pcm(path: Path, start: str = "0", duration: str = "1") -> bytes:
     return subprocess.check_output(
-        ["ffmpeg", "-v", "error", "-ss", start, "-i", str(path), "-t", "1",
+        ["ffmpeg", "-v", "error", "-ss", start, "-i", str(path), "-t", duration,
          "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
     )
 
@@ -98,7 +98,7 @@ def wait_for_job(session: Session, project: str, job: str):
     raise TimeoutError("Production didn't finish within 90 seconds.")
 
 
-def run(address: str, voice: Path, directory: Path):
+def run(address: str, voice: Path, directory: Path, layers: bool = False):
     directory.mkdir(parents=True, exist_ok=True)
     beat = directory / "instrumental.wav"
     write_beat(beat)
@@ -113,8 +113,10 @@ def run(address: str, voice: Path, directory: Path):
         lane = session.json(f"{project}/tracks", "POST", {"label": "Verse 1"})["lanes"][0]["id"]
         uploaded = session.upload(f"{project}/source/{lane}", voice)
         session.upload(f"{project}/source/instrumental", beat)
+        requested_layers = ["highs", "lows", "doubles", "harmonies", "adlibs"] if layers else []
         job = session.json(f"{project}/jobs/produce", "POST", {
-            "style": "Warm", "instruction": "brighter vocal, keep it dry",
+            "style": "Warm", "instruction": "brighter vocal, keep it dry, denoise",
+            "generated_layers": requested_layers, "layer_source": lane if layers else None,
         })["job"]
         result, stages = wait_for_job(session, project, job)
         assert result["status"] == "complete", result.get("error")
@@ -122,7 +124,37 @@ def run(address: str, voice: Path, directory: Path):
         assert [order.index(stage) for stage in stages] == sorted({order.index(stage) for stage in stages})
         active = result["project"]["active"]
         assert active["plan"]["ambience"] == 0 and active["plan"]["presence_db"] > 0
-        assert set(active["tracks"]) == {lane, "instrumental"}
+        assert set(active["tracks"]) == {lane, "instrumental", *requested_layers}
+        assert active["generated_layers"] == requested_layers
+        assert active["plan"]["noise_reduction_db"] == 10
+        assert -70 < active["quality"]["integrated_lufs"] < 0
+        assert active["quality"]["true_peak_dbtp"] <= -1
+        for role in requested_layers:
+            item = active["tracks"][role]
+            assert item["generated_from"] == lane
+            stem = directory / f"generated-{role}.wav"
+            session.download(item["url"], stem)
+            assert probe(stem)["streams"][0]["codec_name"] == "pcm_s16le"
+            signal = array("h", pcm(stem, duration="12"))
+            if sys.byteorder != "little":
+                signal.byteswap()
+            assert max(map(abs, signal)) > 100, role
+            assert pcm(stem, duration="12") != pcm(voice, duration="12"), role
+        if layers:
+            mix = [channel | {"solo": channel["track"] == "harmonies"} for channel in active["channels"]]
+            remix = session.json(f"{project}/jobs/mix", "POST", {"channels": mix})["job"]
+            remixed, _ = wait_for_job(session, project, remix)
+            assert remixed["status"] == "complete"
+            restored = session.json(f"{project}/restore/{active['id']}", "POST")
+            assert restored["active"]["id"] == active["id"]
+            approved = session.json(f"{project}/versions/{active['id']}/approve", "POST")
+            assert approved == {"style": "Warm"}
+            follow_up = session.json("/api/projects", "POST", {"title": "Default style check"})
+            try:
+                assert follow_up["style"] == "Warm" and not follow_up["lanes"]
+            finally:
+                with session.request(f"/api/projects/{follow_up['id']}", "DELETE"):
+                    pass
         original = directory / "original-vocal.wav"
         processed = directory / "processed-vocal.wav"
         master = directory / "finished-mix.wav"
@@ -143,7 +175,8 @@ def run(address: str, voice: Path, directory: Path):
         assert mp3_info["streams"][0]["codec_name"] == "mp3"
         assert mp3_info["streams"][0]["bit_rate"] == "256000"
         assert abs(float(wav_info["format"]["duration"]) - 12) < .05
-        print(json.dumps({"stages_observed": stages, "wav": wav_info, "mp3": mp3_info}, indent=2))
+        print(json.dumps({"stages_observed": stages, "quality": active["quality"],
+                          "generated_layers": requested_layers, "wav": wav_info, "mp3": mp3_info}, indent=2))
     finally:
         with session.request(project, "DELETE"):
             pass
@@ -154,5 +187,6 @@ if __name__ == "__main__":
     parser.add_argument("--url", default="http://localhost:3000")
     parser.add_argument("--voice", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--layers", action="store_true")
     args = parser.parse_args()
-    run(args.url, args.voice, args.output)
+    run(args.url, args.voice, args.output, args.layers)

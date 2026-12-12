@@ -9,6 +9,8 @@ from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .music_analysis import VocalProfile
+
 RATE = 48000
 TrackId = Literal["lead", "highs", "lows", "doubles", "harmonies", "adlibs", "instrumental"]
 VocalTrackId = Annotated[str, Field(pattern=r"^vocal-[a-f0-9]{32}$")]
@@ -46,6 +48,8 @@ class Analysis(BaseModel):
     rms_db: float
     phrases: list[tuple[float, float]]
     beat_bpm: float | None = None
+    instrumental_key: str | None = None
+    vocal_profile: VocalProfile | None = None
 
 
 class AudioAnalysisEngine:
@@ -103,6 +107,7 @@ class Plan(BaseModel):
     presence_db: float = Field(ge=-8, le=8)
     compression: float = Field(ge=1, le=8)
     ambience: float = Field(ge=0, le=.6)
+    noise_reduction_db: float = Field(default=0, ge=0, le=18)
     echo_ms: int = Field(default=76, ge=30, le=190)
     echo_tail_ms: int = Field(default=143, ge=40, le=380)
     layers: list[Layer] = Field(min_length=1, max_length=6)
@@ -149,7 +154,7 @@ class ExecutiveProducerEngine:
                 ("highs", 12, 23, -.5, "High octave texture"),
                 ("lows", -12, 31, .43, "Low octave texture"),
                 ("doubles", 0, 38, -.65, "Delayed vocal double"),
-                ("harmonies", 7, 18, .62, "Parallel fifth texture"),
+                ("harmonies", self.harmony_interval(analysis), 18, .62, "Harmonic vocal texture"),
                 ("adlibs", 0, 240, .75, "Phrase-end echo fills"),
             ]
             for track, pitch, delay, pan, purpose in settings:
@@ -163,14 +168,40 @@ class ExecutiveProducerEngine:
             if 0 <= seconds < min(599, analysis.duration):
                 beat_cut = BeatCut(start=seconds, end=min(600, seconds + 1))
         spacing = 60000 / analysis.beat_bpm if analysis.beat_bpm else None
+        cleanup_requested = re.search(r"\b(denoise|noise reduction|remove (?:background )?noise)\b", instruction)
         return Plan(style=style, beat_cut=beat_cut, highpass=90 if style == "Punchy" else 70,
-                    presence_db=presence, compression=ratio, ambience=ambience, layers=layers,
+                    noise_reduction_db=10 if cleanup_requested else 0, presence_db=presence, compression=ratio, ambience=ambience, layers=layers,
                     echo_ms=round(spacing / 8) if spacing else 76,
                     echo_tail_ms=round(spacing / 4) if spacing else 143)
 
 
+    @staticmethod
+    def harmony_interval(analysis: Analysis) -> int:
+        vocal = analysis.vocal_profile
+        if not analysis.instrumental_key or not vocal or not vocal.median_pitch_hz:
+            return 7
+        tonic, _, mode = analysis.instrumental_key.partition(" ")
+        notes = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+        if tonic not in notes or mode not in {"major", "minor"}:
+            return 7
+        scale = (0, 2, 4, 5, 7, 9, 11) if mode == "major" else (0, 2, 3, 5, 7, 8, 10)
+        midi = round(69 + 12 * math.log2(vocal.median_pitch_hz / 440))
+        degree = (midi - notes.index(tonic)) % 12
+        if degree not in scale:
+            return 7
+        third = scale[(scale.index(degree) + 2) % len(scale)]
+        return (third - degree) % 12
+
+
+class AccompanimentHints(BaseModel):
+    audio_duration: float | None = Field(default=None, ge=10, le=600)
+    bpm: int | None = Field(default=None, ge=30, le=300)
+    key_scale: str | None = Field(default=None, max_length=24)
+
+
 class ArrangementProvider(Protocol):
-    def generate(self, style: Style, description: str, destination: Path) -> None: ...
+    def generate(self, style: Style, description: str, destination: Path,
+                 *, hints: AccompanimentHints | None = None) -> None: ...
 
 
 class MusicalArrangementEngine:
@@ -187,6 +218,8 @@ class VocalProductionEngine:
         filters = [f"atrim=start={layer.start}:end={layer.end}", "asetpts=PTS-STARTPTS",
                    f"highpass=f={plan.highpass}"]
         if layer.track == "lead":
+            if plan.noise_reduction_db:
+                filters.append(f"afftdn=nr={plan.noise_reduction_db}:nf=-45")
             filters += [f"equalizer=f=3300:t=q:w=1:g={plan.presence_db}",
                         f"acompressor=threshold=0.09:ratio={plan.compression}:attack=12:release=120:makeup=1.6"]
             if plan.ambience:
@@ -258,12 +291,31 @@ class MasteringEngine:
         ffmpeg("-i", source, "-af", f"loudnorm=I={target}:TP=-1.8:LRA=9,aresample=48000,alimiter=limit=0.84:level=0",
                "-c:a", "pcm_s24le", output)
 
+    def attenuate(self, source: Path, output: Path, adjustment_db: float) -> None:
+        ffmpeg("-i", source, "-af", f"volume={adjustment_db:.3f}dB", "-c:a", "pcm_s24le", output)
+
     def mp3(self, source: Path, output: Path) -> None:
         ffmpeg("-i", source, "-c:a", "libmp3lame", "-b:a", "256k", output)
 
 
 class QualityControlEngine:
-    def verify(self, source: Path) -> None:
-        if AudioAnalysisEngine().duration(source) <= 0:
+    def verify(self, source: Path):
+        duration = AudioAnalysisEngine().duration(source)
+        if duration <= 0:
             raise ValueError("The render has no playable audio.")
-        ffmpeg("-xerror", "-i", source, "-f", "null", "-")
+        measured = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-xerror", "-i", str(source),
+             "-af", "loudnorm=print_format=json", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=120,
+        )
+        report = re.search(r'\{\s*"input_i".*?\}', measured.stderr, re.S)
+        if measured.returncode or report is None:
+            raise ValueError("The master could not be decoded and measured.")
+        data = json.loads(report[0])
+        loudness, peak = float(data["input_i"]), float(data["input_tp"])
+        return {
+            "duration_seconds": duration,
+            "integrated_lufs": loudness if math.isfinite(loudness) else None,
+            "true_peak_dbtp": peak if math.isfinite(peak) else None,
+            "peak_adjustment_db": 0,
+        }

@@ -6,7 +6,7 @@
 | 2 | CPU audio processing | FFmpeg and Rubber Band stems with validated track bounds, EQ, compression, delay, pitching and panning |
 | 3 | Mix, master, verify and export | Volume, mute and solo, reference loudness, decode validation, WAV and MP3 |
 | 4 | Analysis and executable production decisions | Phrase detection, duration, level and waveform analysis, optional beat tracking, local instruction parser, optional chat model adapter |
-| 5 | Vocal layers, arrangement and automation | Existing DSP primitives for layers and a timestamped beat cut. Artist-approved generated stems still need application integration. |
+| 5 | Vocal layers, arrangement and automation | Opt-in highs, lows, doubles, harmonies, and ad-libs from the selected take. Independent mixer channels and saved versions. |
 | 6 | ACE-Step and music LM | Optional accompaniment adapter. Run Base and a verified music LM on an owner-authorized model host before accepting outputs |
 | 7 | End-to-end release | Railway Free deployment, Docker build and desktop browser automation at a mobile viewport. Physical iPhone Safari sign-off is pending. |
 
@@ -90,3 +90,8 @@ Instrumental is the first lane. The artist adds vocal lanes from Verse 1, Verse 
 The [shared engine contract](ENGINE_CONTRACT.md) assigns Codex the application and integration boundary and Claude the audio engines. `main` is the stable deployed line. Keep each agent’s changes on its own feature branch and agree on a contract change before either branch depends on it.
 
 The first shared checkpoint is an automatically produced vocal-and-beat mix through the running application. The CPU render and downloadable evidence are covered in [TEST_RESULTS.md](TEST_RESULTS.md). After that, integrate richer producer controls and artist-approved layers against the contract. Keep ACE-Step deployment opt-in until an actual free inference run passes. No additional spend is authorized.
+
+
+## Review candidate
+
+The review branch includes CPU cleanup, optional Librosa pitch and key estimates, opt-in generated vocal layers, and saved loudness and true-peak measurements. An artist can approve a style as the default for new projects. The ACE-Step adapter can use available tempo, key, and target-duration hints. Phase alignment and a verified free XL Base inference run remain open. The stable Railway release is on main.

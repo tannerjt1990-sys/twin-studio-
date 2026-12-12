@@ -25,3 +25,12 @@
 .record-settings input[type="text"]{border:1px solid var(--border);border-radius:8px;background:#16131b;color:inherit;padding:8px;font:inherit;font-size:16px}
 .record-settings .record-button{margin-top:6px;justify-content:center}
 .headphones-option{display:flex;align-items:center;gap:8px;min-height:36px}
+.layer-options{border:1px solid var(--border);border-radius:8px;padding:8px;margin:8px 0;display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}
+.layer-options legend{padding:0 4px;color:#ded0e2}
+.layer-options label{display:flex;align-items:center;gap:5px;min-height:32px}
+.layer-options input{accent-color:var(--accent)}
+.layer-options .layer-source{grid-column:1/-1;flex-wrap:wrap}
+.layer-source select{max-width:100%;background:#17131d;color:inherit;border:1px solid var(--border);border-radius:6px;padding:5px;font:inherit;font-size:16px}
+.master-measurement{text-align:center;color:#b5a6bf;font-size:11px;margin-top:8px}
+.approval-action{display:flex;justify-content:center;margin-top:8px;color:#c8bad4;font-size:11px}
+.approval-action .subtle-button{font-size:11px;min-height:34px}

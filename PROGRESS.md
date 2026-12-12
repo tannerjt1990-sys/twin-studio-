@@ -60,3 +60,12 @@ Set `TWNN_TEST_URL` to test a different listening address. The script prints the
 - Published [ENGINE_CONTRACT.md](ENGINE_CONTRACT.md) with the current callable interfaces, project and job payloads, branch ownership, and rules for making compatible changes.
 - Production, remix, and accompaniment jobs now report the current real stage. The mobile status label follows those updates. No audio-engine implementation was replaced.
 - Added a reproducible CPU render and GitHub Actions workflow for the public repository. See [TEST_RESULTS.md](TEST_RESULTS.md) for completed checks and remaining verification.
+
+
+## Review candidate
+
+- Added opt-in highs, lows, doubles, harmonies and ad-libs from a selected take. Kept manual tracks as the default.
+- Added requested CPU denoising, optional Librosa pitch and key estimates, and a key-informed interval choice when the median pitch fits the estimated instrumental scale.
+- Masters store measured loudness and true peak. The app can apply one bounded attenuation pass when peak headroom is insufficient.
+- Explicit style approval controls the default for new projects. ACE-Step requests can carry duration, tempo and key hints without transferring source audio.
+- The candidate remains on the integration branch. Actual ACE-Step XL Base inference, specialized third-party engines, and physical iPhone behavior remain open.

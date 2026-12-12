@@ -5,7 +5,7 @@ const path = require('node:path')
 const os = require('node:os')
 const [engine, voice, beat, captureMode] = process.argv.slice(2)
 if (!['chromium','webkit'].includes(engine) || !voice || !beat) {
-  throw new Error('Usage: node tests/mobile-smoke.cjs chromium|webkit VOICE.wav BEAT.wav [mic|upload]')
+  throw new Error('Usage: node tests/mobile-smoke.cjs chromium|webkit VOICE.wav BEAT.wav [mic|upload|upload-layers]')
 }
 const root = process.env.TWNN_TEST_URL || 'http://localhost:3000'
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'twnn-smoke-'))
@@ -153,9 +153,25 @@ async function run(type, settings, record) {
     await page.getByLabel('Authorized reference recording').setInputFiles(voice)
     await page.locator('.producer-options').getByText(path.basename(voice),{exact:true}).waitFor()
     await page.locator('#producer-prompt').fill('more reverb, drop the beat at 0:01')
+    const generated = captureMode === 'upload-layers'
+    if (generated) {
+      await page.getByText('Generated vocal layers', {exact:true}).click()
+      assert.equal(await page.locator('.layer-options input:checked').count(),0)
+      await page.getByRole('checkbox', {name:'Highs',exact:true}).check()
+      await page.getByRole('checkbox', {name:'Harmonies',exact:true}).check()
+      await page.getByLabel('Source vocal').selectOption({label:'Hook'})
+    }
     await produce.click()
     await page.getByText('Clean mix · v1').waitFor({timeout:45000})
-    assert.equal(await page.locator('.clip svg').count(),3)
+    assert.equal(await page.locator('.clip svg').count(),generated ? 5 : 3)
+    if (generated) {
+      await page.getByRole('button',{name:'Use this style in new projects'}).click()
+      await page.getByText('Clean is your default style.',{exact:true}).waitFor()
+      await page.getByRole('button',{name:'Select Harmonies clip',exact:true}).click()
+      await page.getByRole('button',{name:'Play',exact:true}).click()
+      await page.waitForFunction(()=>document.querySelector('audio').currentTime>0.15)
+      await page.getByRole('button',{name:'Pause',exact:true}).click()
+    }
     await page.getByRole('button',{name:'Arrangement',exact:true}).click()
     await page.getByRole('button',{name:'Play',exact:true}).click()
     await page.waitForFunction(()=>Number(document.querySelector('[aria-label="Playhead position"]').value)>.15)
@@ -196,5 +212,5 @@ async function run(type, settings, record) {
   } finally { await browser.close() }
 }
 const check = engine === 'webkit' ? run(webkit,{headless:true,executablePath:process.env.TWNN_WEBKIT_BIN},false) :
-  run(chromium,{headless:true,executablePath:process.env.TWNN_CHROMIUM_BIN,args:['--no-sandbox','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--use-file-for-fake-audio-capture='+path.resolve(voice)]},captureMode !== 'upload')
+  run(chromium,{headless:true,executablePath:process.env.TWNN_CHROMIUM_BIN,args:['--no-sandbox','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--use-file-for-fake-audio-capture='+path.resolve(voice)]},captureMode !== 'upload' && captureMode !== 'upload-layers')
 check.catch(e=>{console.error(e);process.exitCode=1})

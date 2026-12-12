@@ -47,5 +47,7 @@ jobs:
           curl --retry 10 --retry-delay 1 --retry-connrefused -fsS "$TWNN_TEST_URL/api/health"
           python -m tests.storage_smoke
           python -m tests.production_smoke --url "$TWNN_TEST_URL" --voice "$voice" --output "$output"
+          python -m tests.production_smoke --url "$TWNN_TEST_URL" --voice "$voice" --output "$output/layers" --layers
           node tests/mobile-smoke.cjs chromium "$voice" "$output/instrumental.wav" mic
           node tests/mobile-smoke.cjs chromium "$voice" "$output/instrumental.wav" upload
+          node tests/mobile-smoke.cjs chromium "$voice" "$output/instrumental.wav" upload-layers

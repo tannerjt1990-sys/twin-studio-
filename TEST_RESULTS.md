@@ -35,3 +35,24 @@ The output directory contains the original vocal, processed vocal, instrumental,
 - Claude’s audio-engine branch and its independent generated-layers, mastering, and quality results.
 - ACE-Step XL Base with the music LM and a free inference runtime. Model card metadata was reviewed. The current Cloud machine exposes no NVIDIA device and no free GPU run was performed.
 - Acceptance listening using a representative sung or freestyle performance. The current fixture verifies real production and the exact output formats.
+
+## Review candidate, 2026-12-12
+
+| Check | Result |
+|---|---|
+| Lead-only CPU render | Passed. The default produced the recorded vocal and instrumental. The 12.0-second WAV measured −17.09 LUFS and −6.02 dBTP. |
+| Opt-in CPU layers | Passed for highs, lows, doubles, harmonies and ad-libs. Each file decoded and contained non-silent audio different from the source. The API soloed a generated harmony, restored the earlier version, and saved an approved default style. The original vocal download remained byte-for-byte identical. |
+| Private storage | The final layered API test used the real Commander j storage broker from an isolated application instance, including project cleanup. |
+| Layered master | 12.0 seconds, 48 kHz stereo 24-bit WAV at −17.25 LUFS and −5.28 dBTP. The 256 kbps MP3 decoded at 12.024 seconds with padding. No peak correction was needed on this mix. |
+| Musical analysis | Optional Librosa estimated 117.5 BPM for the 120 BPM synthesized beat, measured 219.9 Hz for the 220 Hz tone, classified a C-major test chord, and selected different third intervals for A minor and A major. These are fixture checks, not validation against a range of sung takes. |
+| Local Qwen3 | Ran Qwen3-0.6B Q8 through llama.cpp on CPU. The requested bright, dry lead-only plan rendered and decoded 11.0 seconds from the public speech fixture. It measured −16.58 LUFS and −5.34 dBTP. |
+| ACE-Step adapter | The transport test verified the duration, BPM and key parameters and download handling against a test HTTP fixture. No model generated that fixture. |
+| Physical iPhone | Unverified. Browser tests do not establish device audio routing or microphone timing. |
+
+### Reproduce additional checks
+
+Add `--layers` to the production-smoke command and choose a separate output directory to get all five vocal files, the original, processed vocal, beat, and both exports. Run `python -m tests.audio_intelligence_smoke` after installing the optional pinned music dependencies. The mobile smoke script also accepts `upload-layers` in Chromium to exercise the controls and independent playback.
+
+### Free inference constraints
+
+The Cloud host has no NVIDIA device. The [official free ACE-Step 1.5 Space](https://huggingface.co/spaces/ACE-Music/Ace-Step-v1.5) reported ZeroGPU hardware and only `acestep-v15-xl-turbo` in its model selector on inspection. XL Base and the music LM have not run end to end. Specialized DeepFilterNet, DASP-PyTorch, and Matchering integrations, beat-phase alignment, and listening sign-off with an artist performance remain open. The wired CPU fallback uses FFmpeg and Rubber Band. No paid resources were added.
