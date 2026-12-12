@@ -24,13 +24,17 @@ jobs:
       - name: Install CPU dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          python -m pip install -r requirements.lock
+          sudo apt-get install -y ffmpeg espeak-ng
+          python -m pip install -r requirements.lock -r requirements-music.lock pytest==8.4.2 httpx==0.28.1
           npm --prefix frontend ci
           npm install --prefix "$RUNNER_TEMP/twnn-browser" --no-package-lock playwright@1.56.1
-          "$RUNNER_TEMP/twnn-browser/node_modules/.bin/playwright" install --with-deps chromium
+          "$RUNNER_TEMP/twnn-browser/node_modules/.bin/playwright" install --with-deps chromium webkit
       - name: Build studio
         run: npm --prefix frontend run build
+      - name: Test audio engine and musical analysis
+        run: |
+          python -m pytest tests/audio -q
+          python -m tests.audio_intelligence_smoke
       - name: Test production and mobile browser
         env:
           TWNN_TEST_URL: http://localhost:3000
@@ -51,3 +55,4 @@ jobs:
           node tests/mobile-smoke.cjs chromium "$voice" "$output/instrumental.wav" mic
           node tests/mobile-smoke.cjs chromium "$voice" "$output/instrumental.wav" upload
           node tests/mobile-smoke.cjs chromium "$voice" "$output/instrumental.wav" upload-layers
+          node tests/mobile-smoke.cjs webkit "$voice" "$output/instrumental.wav" upload

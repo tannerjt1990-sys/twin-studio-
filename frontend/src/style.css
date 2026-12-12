@@ -34,3 +34,9 @@
 .master-measurement{text-align:center;color:#b5a6bf;font-size:11px;margin-top:8px}
 .approval-action{display:flex;justify-content:center;margin-top:8px;color:#c8bad4;font-size:11px}
 .approval-action .subtle-button{font-size:11px;min-height:34px}
+
+.capture-route,.take-options,.input-meter{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;margin-block:.5rem}
+.capture-route select{color:inherit;background:var(--panel,#1a1620);border:1px solid #514054;border-radius:.45rem;padding:.3rem .55rem;font:inherit}
+.input-meter meter{width:min(10rem,100%)}
+.input-meter span{color:#ff779f}
+.take-options [aria-pressed="true"]{border-color:#ff317d}

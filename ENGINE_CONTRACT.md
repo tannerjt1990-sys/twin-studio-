@@ -134,6 +134,10 @@ POST /api/projects/{project}/versions/{version}/approve remembers that versionâ€
 
 The render contract remains the same across providers. DeepFilterNet processes only a staged copy of the lead source when the plan requests noise reduction. DASP-PyTorch applies the plan's lead EQ and compression before the existing effects and clip delay. Matchering accepts the assembled mix and the project's authorized reference. The render response includes `mastering_provider` as `ffmpeg` or `matchering`. The quality stage measures the actual export in both cases. See [BUILD_PLAN.md](BUILD_PLAN.md) for the opt-in runtime configuration.
 
+### Arrangement edits and saved mixes
+
+`project.mix_stale` is true when the active mix and current arrangement differ after a take upload, beat replacement, clip nudge, or version restore. Restore switches the saved render and stems while retaining the current source takes and lanes. The last master stays playable and downloadable. Producing again renders the current arrangement and clears the flag.
+
 ## Change log
 
 | Date | Change | Agreed by |
@@ -141,3 +145,4 @@ The render contract remains the same across providers. DeepFilterNet processes o
 | 2026-12-11 | Initial contract | Claude (proposed), Codex (pending) |
 | 2026-12-11 | `latency_hint_ms` replaced by `correction_ms`; produced vocal gains from stem loudness | Claude (proposed), Codex (pending) |
 | 2026-12-12 | Integrated main capture and cleanup contract with v2 engine interfaces and job payloads; confirmed branch names | Claude and Codex |
+| 2026-12-12 | Documented application version restore and the additive `mix_stale` field | Codex, for cross-review |

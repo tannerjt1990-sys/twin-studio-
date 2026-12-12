@@ -335,7 +335,7 @@ def source(request: Request, project: UUID, kind: str, file: UploadFile,
             # end audio-engine hook
             state["sources"][kind] = metadata
             if kind != "reference":
-                state.update(active=None, tracks={})
+                state["mix_stale"] = bool(state["active"])
             storage.persist(folder)
             return save(project, state)
         except Exception:
@@ -357,7 +357,7 @@ def nudge_clip(request: Request, project: UUID, kind: str, body: ClipNudge):
             raise HTTPException(404, "Vocal clip not found.")
         offset = track.get("offset", 0) + body.delta_ms / 1000
         track["offset"] = round(min(600, max(-2, .01 - track["duration"], offset)), 3)
-        state.update(active=None, tracks={})
+        state["mix_stale"] = bool(state["active"])
         return save(project, state)
 
 
@@ -512,7 +512,7 @@ def produce(request: Request, project: UUID, body: ProduceInput):
                            layer_source=layer_source if generated else None,
                            channels=[c.model_dump() for c in channels], **result)
             state["versions"].append(version)
-            state["active"] = version
+            state.update(active=version, mix_stale=False)
             memory.remember(request.state.owner, body.style)
             report_stage(request, "saving")
             storage.persist(folder)
@@ -528,6 +528,8 @@ def remix(request: Request, project: UUID, body: MixInput):
         state, directory = load(request, project)
         if not state["active"]:
             raise HTTPException(409, "Produce your song first.")
+        if state.get("mix_stale"):
+            raise HTTPException(409, "Produce again to include arrangement changes.")
         if set(c.track for c in body.channels) != set(state["tracks"]):
             raise HTTPException(409, "Track list changed. Reload the project.")
         folder = directory / str(uuid4())
@@ -613,7 +615,7 @@ def generation_job(job_id: str, request_owner: str, project: UUID, body: Generat
                     metadata = info(wav, prefix, instrumental=True)
                     metadata.update(name="Generated instrumental", original_url=f"{prefix}/original")
                     state["sources"]["instrumental"] = metadata
-                    state.update(active=None, tracks={})
+                    state["mix_stale"] = bool(state["active"])
                     update_job(job_id, stage="saving")
                     storage.persist(folder)
                     save(project, state)
@@ -694,7 +696,7 @@ def restore(request: Request, project: UUID, version: UUID):
         lanes.update((lane["id"], lane) for lane in selected.get("lanes", []))
         state["lanes"] = list(lanes.values())
         state.update(active=selected, tracks=selected["tracks"], style=selected["style"],
-                     sources=selected["sources"])
+                     mix_stale=state["sources"] != selected["sources"])
         return save(project, state)
 
 

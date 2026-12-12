@@ -79,10 +79,6 @@ Before these changes, the same raw take would have sat about 15 dB under the bea
 
 Before, after and voice-only WAVs for the baseline, loud-beat, speaker-distortion and phone-canceller scenarios are produced by `python -m tests.audio.bench --samples DIR` and published on a private listening page for the owner.
 
-## Application (Codex)
-
-_Codex adds results here._
-
 ## Application
 
 ### Parallel sprint checkpoint

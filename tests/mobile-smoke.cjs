@@ -13,7 +13,44 @@ async function run(type, settings, record) {
   const browser = await type.launch(settings)
   try {
     const ctx = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,acceptDownloads:true})
-    await ctx.addInitScript(() => {
+    await ctx.addInitScript((record) => {
+      window.uploadFields = []
+      const fetchResource = window.fetch.bind(window)
+      window.fetch = async (url, options) => {
+        const upload = options?.body instanceof FormData && typeof url === 'string' && url.includes('/source/vocal-')
+        if (upload) {
+          window.uploadFields.push({
+            monitor:options.body.get('monitor'), beatPosition:options.body.get('beat_position'),
+          })
+        }
+        const response = await fetchResource(url,options)
+        if (!upload || !window.measuredSyncFixture || !response.ok) return response
+        window.measuredSyncFixture = false
+        const project = await response.json()
+        project.sources[project.lanes.at(-1).id].sync = {method:'measured',correction_ms:-35}
+        return new Response(JSON.stringify(project),{status:response.status, headers:response.headers})
+      }
+      if (record) {
+        window.captureRequests = []
+        const devices = navigator.mediaDevices
+        const capture = devices.getUserMedia.bind(devices)
+        let headset = false
+        window.setHeadset = value => {
+          headset = value
+          devices.dispatchEvent(new Event('devicechange'))
+        }
+        devices.enumerateDevices = async () => [{kind:'audioinput', label:headset ? 'AirPods' : 'Built-in Microphone'}]
+        devices.getUserMedia = async constraints => {
+          window.captureRequests.push(constraints.audio)
+          const stream = await capture(constraints)
+          window.micTrack = stream.getAudioTracks()[0]
+          return stream
+        }
+        const session = new EventTarget()
+        window.audioRoutes = []
+        Object.defineProperty(session, 'type', {set(value) { window.audioRoutes.push(value) }})
+        Object.defineProperty(navigator, 'audioSession', {value:session, configurable:true})
+      }
       const Audio = window.AudioContext || window.webkitAudioContext
       const create = Audio.prototype.createBufferSource
       window.mixSources = []
@@ -37,7 +74,7 @@ async function run(type, settings, record) {
         }
         return source
       }
-    })
+    }, record)
     const page = await ctx.newPage()
     const errors=[]; page.on('pageerror',e=>errors.push(e.message))
     await page.goto(root)
@@ -66,41 +103,69 @@ async function run(type, settings, record) {
       await page.getByRole('button',{name:'Upload',exact:true}).click()
       await (await chooser).setFiles(voice)
     }
+    const recordingRoute = page.getByLabel('Recording mode')
     if (record) {
-      const capture = async (first) => {
+      assert.equal(await recordingRoute.inputValue(),'speaker')
+      await page.evaluate(()=>window.setHeadset(true))
+      await page.waitForFunction(()=>document.querySelector('.capture-route select').value==='headphones')
+      await page.evaluate(()=>window.setHeadset(false))
+      await page.waitForFunction(()=>document.querySelector('.capture-route select').value==='speaker')
+      await recordingRoute.selectOption('headphones')
+      const capture = async (monitor, interrupted = false) => {
         await scrubber.focus()
         await page.keyboard.press('Home')
         for (let i=0;i<20;i++) await page.keyboard.press('ArrowRight')
         const previouslyStarted = await page.evaluate(()=>window.mixSources.length)
         await page.getByRole('button',{name:'Record',exact:true}).click()
-        if (first) {
-          const notice = page.getByRole('dialog',{name:'Headphones'})
-          await notice.getByText("Use wired headphones so the beat doesn't record into your vocal.").waitFor()
-          await notice.getByRole('checkbox').check()
-          await notice.getByRole('button',{name:'Continue recording'}).click()
-        }
         await page.getByRole('button',{name:'Stop recording'}).waitFor()
         await page.waitForFunction(count=>window.mixSources.length===count+1 && !window.mixSources.at(-1).stopped,previouslyStarted)
-        await page.waitForTimeout(850)
+        assert.ok(Math.abs(await page.evaluate(()=>window.mixSources.at(-1).gain) -
+          (await loadProject()).sources.instrumental.suggested_gain) < .001)
+        await page.waitForFunction(()=>document.querySelector('meter')?.value>.005)
+        await page.waitForTimeout(1100)
         const saved = page.waitForResponse(response => response.url().includes('/source/vocal-') && response.request().method()==='POST')
-        await page.getByRole('button',{name:'Stop recording'}).click()
+        if (interrupted) await page.evaluate(()=>window.micTrack.dispatchEvent(new Event('ended')))
+        else await page.getByRole('button',{name:'Stop recording'}).click()
         const response = await saved
-        assert.equal(response.status(),200)
+        assert.equal(response.status(),200,await response.text())
+        const fields = await page.evaluate(()=>window.uploadFields.at(-1))
+        assert.equal(fields.monitor,monitor)
+        assert.ok(Math.abs(Number(fields.beatPosition)-.2)<.12)
+        assert.equal(await page.evaluate(()=>window.captureRequests.at(-1).echoCancellation),monitor==='speaker')
+        await page.waitForFunction(()=>window.audioRoutes.slice(-2).join(',')==='playback,auto')
+        if (interrupted) await page.getByText(/Recording interrupted/).waitFor()
         const result = await response.json()
         return result.sources[result.lanes[0].id].offset || 0
       }
-      const before = await capture(true)
+      const before = await capture('headphones')
       await page.getByRole('button',{name:'Recording settings'}).click()
       await page.getByLabel('Latency (ms)').fill('240')
       await page.getByRole('button',{name:'Save settings'}).click()
-      const adjusted = await capture(false)
+      const adjusted = await capture('headphones')
       assert.ok(Math.abs(adjusted-before-.24)<.09, `Saved offset changed by ${adjusted-before}s`)
       assert.equal(await page.evaluate(()=>localStorage.getItem('twnn-recording-latency-ms')),'240')
-    } else await upload()
+      await recordingRoute.selectOption('speaker')
+      await capture('speaker',true)
+      await page.evaluate(()=>window.setHeadset(true))
+      assert.equal(await recordingRoute.inputValue(),'speaker')
+      assert.equal(await page.evaluate(()=>localStorage.getItem('twnn-recording-mode')),'speaker')
+    } else {
+      const saved = page.waitForResponse(response => response.url().includes('/source/vocal-') && response.request().method()==='POST')
+      await upload()
+      assert.equal((await saved).status(),200)
+      assert.deepEqual(await page.evaluate(()=>window.uploadFields.at(-1)),{monitor:'none',beatPosition:null})
+    }
     await page.getByRole('button',{name:'Select Verse 1 clip',exact:true}).waitFor()
     const p = await loadProject()
     const verse = p.lanes[0].id
     const previousOffset = p.sources[verse].offset || 0
+    for (const [label,url] of [['Raw',p.sources[verse].raw_url],['Cleaned',p.sources[verse].url]]) {
+      await page.getByRole('button',{name:label,exact:true}).click()
+      assert.equal(await page.locator('audio').getAttribute('src'),url)
+      await page.getByRole('button',{name:'Play',exact:true}).click()
+      await page.waitForFunction(()=>document.querySelector('audio').currentTime>.02)
+      await page.getByRole('button',{name:'Pause',exact:true}).click()
+    }
     const nudge = async (direction, expected) => {
       const saved = page.waitForResponse(response => response.url().endsWith('/offset') && response.request().method()==='PATCH')
       await page.getByRole('button',{name:`Nudge clip ${direction} by 10 ms`}).click()
@@ -122,8 +187,9 @@ async function run(type, settings, record) {
     await page.getByRole('button',{name:'Play',exact:true}).click()
     await page.waitForFunction(count=>window.mixSources.length===count+3, previouslyStarted)
     const started = await page.evaluate(count=>window.mixSources.slice(count),previouslyStarted)
-    assert.ok(Math.abs(started[0].gain-.62)<.001)
-    assert.equal(started[1].gain,1)
+    const previewSources = (await loadProject()).sources
+    assert.ok(Math.abs(started[0].gain-previewSources.instrumental.suggested_gain)<.001)
+    assert.equal(started[1].gain,previewSources[verse].suggested_gain)
     assert.equal(started[2].gain,0)
     assert.equal(started[0].when,started[2].when)
     assert.ok(Math.abs(started[1].when-started[0].when-Math.max(0, previousOffset))<.002)
@@ -196,10 +262,31 @@ async function run(type, settings, record) {
       assert.equal((await foreign.request.get(root+href)).status(),404)
       await foreign.close()
     }
+    const originalProject = await loadProject()
+    await page.evaluate(()=>{window.measuredSyncFixture = true})
+    await page.getByRole('button',{name:'Add track',exact:true}).click()
+    await options.getByRole('button',{name:'Verse 2',exact:true}).click()
+    await upload()
+    await page.getByRole('button',{name:'Select Verse 2 clip',exact:true}).waitFor()
+    await page.getByText('Synced from beat',{exact:true}).waitFor()
+    const latencyBeforeSync = await page.evaluate(()=>Number(localStorage.getItem('twnn-recording-latency-ms')))
+    await page.getByRole('button',{name:'Apply -35 ms to latency'}).click()
+    assert.equal(await page.evaluate(()=>Number(localStorage.getItem('twnn-recording-latency-ms'))),latencyBeforeSync-35)
+    const updatedProject = await loadProject()
+    assert.equal(updatedProject.active.id, originalProject.active.id)
+    assert.equal(updatedProject.mix_stale,true)
+    assert.equal(await page.getByRole('button',{name:'Export',exact:false}).isEnabled(),true)
+    const newer = updatedProject.lanes.at(-1).id
     await page.getByRole('button',{name:/Clean mix · v1/}).click()
     await page.waitForFunction(()=>document.querySelector('.versions li:last-child button')?.disabled)
     await page.reload()
     await page.getByText('Clean mix · v1').waitFor()
+    assert.equal((await loadProject()).sources[newer].raw_url,updatedProject.sources[newer].raw_url)
+    await page.getByRole('button',{name:'Select Verse 2 clip',exact:true}).click()
+    await page.getByRole('button',{name:'Nudge clip later by 10 ms'}).click()
+    await page.waitForFunction(()=>document.querySelector('[aria-label="Clip start offset"]').textContent==='10 ms')
+    assert.equal((await loadProject()).mix_stale,true)
+    assert.equal(await page.getByRole('button',{name:'Export',exact:false}).isEnabled(),true)
     await page.screenshot({path:path.join(output,'mobile.png'),fullPage:true})
     await page.getByRole('button',{name:'Projects',exact:true}).click()
     await page.getByRole('button',{name:'Delete current project'}).click()

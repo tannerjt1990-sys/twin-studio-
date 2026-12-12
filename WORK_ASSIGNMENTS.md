@@ -12,7 +12,7 @@ Based on `CODE_REVIEW.md` (commit `b971ce7`). One product, two engineers, no ove
 | Branch | Owner | Base | Merges into |
 |---|---|---|---|
 | `claude/audio-engine` | Claude | `main` @ `b971ce7` | `main` first (small `app.py` hook) |
-| `codex/app-engine` | Codex | `main` @ `b971ce7` | `main` after rebasing on Claude's merge |
+| `codex/application-integration` | Codex | Includes merged `origin/main` at `8940fbf` | `main` after Claude cross-review |
 
 Before merging, each agent reads the other's diff and records the result in the Cross-review table below. Nobody force-pushes `main`.
 
