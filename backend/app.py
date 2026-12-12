@@ -23,6 +23,8 @@ from .engines import (AccompanimentHints, DEFAULT_GAIN, AudioAnalysisEngine, Cha
                       MasteringEngine, Layer, MixingEngine, MusicalArrangementEngine, Plan,
                       QualityControlEngine, RecordingEngine, Style, VocalProductionEngine)
 
+from . import vocal_cleanup
+from .engines import default_gain
 from .music_analysis import LibrosaAnalysis
 from .providers import configured_arrangement, configured_producer
 from .sign_in import COOKIE, LIFETIME, has_access, issue_access, sign_in_page
@@ -289,7 +291,9 @@ def add_track(request: Request, project: UUID, body: TrackInput):
 
 @app.post("/api/projects/{project}/source/{kind}")
 def source(request: Request, project: UUID, kind: str, file: UploadFile,
-           offset: float = Form(default=0, ge=-2, le=600)):
+           offset: float = Form(default=0, ge=-2, le=600),
+           monitor: Literal["speaker", "headphones", "none", "unknown"] = Form(default="unknown"),
+           beat_position: float | None = Form(default=None, ge=0, le=600)):
     with lock_for(project), render_slots:
         state, directory = load(request, project)
         if kind not in {"lead", "instrumental", "reference"} and not any(
@@ -316,6 +320,19 @@ def source(request: Request, project: UUID, kind: str, file: UploadFile,
                 metadata["offset"] = round(max(offset, .01 - metadata["duration"]), 3)
             metadata["name"] = (file.filename or "Recording")[:120]
             metadata["original_url"] = f"/api/projects/{project}/media/{uid}/original"
+            # audio-engine hook: owned by the audio engine (WORK_ASSIGNMENTS.md, ENGINE_CONTRACT.md)
+            if kind == "instrumental":
+                metadata.update(vocal_cleanup.beat_levels(wav))
+            elif kind != "reference":
+                beat = state["sources"].get("instrumental")
+                listen = beat is not None and monitor in ("speaker", "unknown")
+                estimate = offset
+                result = vocal_cleanup.process_take(
+                    wav, folder, stored_media(directory, beat["url"]) if listen else None,
+                    beat_position if beat_position is not None else estimate)
+                metadata.update(vocal_take_metadata(result, folder, f"/api/projects/{project}/media/{uid}",
+                                                    metadata, estimate))
+            # end audio-engine hook
             state["sources"][kind] = metadata
             if kind != "reference":
                 state.update(active=None, tracks={})
@@ -342,6 +359,28 @@ def nudge_clip(request: Request, project: UUID, kind: str, body: ClipNudge):
         track["offset"] = round(min(600, max(-2, .01 - track["duration"], offset)), 3)
         state.update(active=None, tracks={})
         return save(project, state)
+
+
+def vocal_take_metadata(result: dict, folder: Path, prefix: str, metadata: dict, estimate: float) -> dict:
+    """Project-state fields for a processed vocal take (ENGINE_CONTRACT.md section 2)."""
+    report, files = result["report"], result["files"]
+    chosen = files["clean"] or files["level"]
+    played = info(folder / chosen, prefix)
+    fields = {**played, "raw_url": f"{prefix}/source.wav", "level_url": f"{prefix}/level.wav",
+              "clean_url": f"{prefix}/clean.wav" if files["clean"] else None,
+              "loudness": {"integrated_lufs": report["raw_lufs"], "peak_dbfs": report["raw_peak_dbfs"]},
+              "suggested_gain": 1.0, "processing": report}
+    bleed = report["bleed"]
+    current = metadata.get("offset", 0)
+    if bleed["detected"] and bleed["confidence"] >= .6 and bleed["beat_position"] is not None:
+        measured = round(min(600, max(-2, .01 - played["duration"], bleed["beat_position"])), 4)
+        fields["offset"] = measured
+        fields["sync"] = {"method": "measured", "offset": measured, "estimated_offset": round(estimate, 4),
+                          "correction_ms": round((measured - estimate) * 1000, 1)}
+    else:
+        fields["sync"] = {"method": "estimated", "offset": current, "estimated_offset": round(estimate, 4),
+                          "correction_ms": None}
+    return fields
 
 
 def discard_folder(folder: Path) -> None:
@@ -461,7 +500,8 @@ def produce(request: Request, project: UUID, body: ProduceInput):
                 output = folder / "instrumental.wav"
                 MusicalArrangementEngine().arrange(instrumental, output, plan.beat_cut)
                 tracks["instrumental"] = info(output, prefix)
-            channels = [Channel(track=track, gain=DEFAULT_GAIN.get(track, 1)) for track in tracks]
+            channels = [Channel(track=track, gain=default_gain(track, sources, folder / f"{track}.wav"))
+                        for track in tracks]
             state.update(tracks=tracks, style=body.style)
             result = render_mix(request, directory, project, state, channels, folder)
             version = dict(id=folder.name, style=body.style, plan=plan.model_dump(),
@@ -660,7 +700,7 @@ def restore(request: Request, project: UUID, version: UUID):
 
 @app.api_route("/api/projects/{project}/media/{folder}/{name}", methods=["GET", "HEAD"])
 def media(request: Request, project: UUID, folder: UUID, name: str, download: bool = False):
-    if name not in {"original", "source.wav", "master.wav", "master.mp3",
+    if name not in {"original", "source.wav", "level.wav", "clean.wav", "master.wav", "master.mp3",
                     *(f"{track}.wav" for track in DEFAULT_GAIN)} and not re.fullmatch(r"vocal-[a-f0-9]{32}\.wav", name):
         raise HTTPException(404)
     with lock_for(project):

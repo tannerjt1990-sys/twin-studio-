@@ -1,17 +1,97 @@
-# TWNN Studio engine contract
+# Engine contract
 
-Version 2 extends the integration baseline from `main` at `b971ce7`. Changes to signatures, job payloads, persisted project fields, or media formats go through a contract review before either branch depends on them.
+The interface between the application (Codex) and the audio engine (Claude). Change it only by agreement. Record every change in the log at the end.
 
-## Ownership and branches
+## 1. Microphone capture (`frontend/src/capture-profile.ts`)
 
-| Owner | Branch | Scope |
+```ts
+type RecordingMode = 'speaker' | 'headphones'
+captureConstraints(mode: RecordingMode): MediaStreamConstraints
+defaultRecordingMode(inputLabels: string[]): RecordingMode
+```
+
+- `speaker`: `echoCancellation: true`, `autoGainControl: true`, `noiseSuppression: false`, mono, 48 kHz ideal. The phone's own echo canceller removes most of the beat in real time, and iOS keeps output on the loudspeaker.
+- `headphones`: `echoCancellation: false`, `autoGainControl: false`, `noiseSuppression: false`. Natural tone, no processing.
+- The UI never connects the microphone stream to the speakers. Metering uses an `AnalyserNode` only.
+
+## 2. Vocal upload: `POST /api/projects/{project}/source/{kind}`
+
+Multipart form fields:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `file` | file | yes | The recording or uploaded audio |
+| `offset` | float, −2…600 | no (default 0) | Timeline position the UI estimated for the take, latency setting included |
+| `monitor` | `speaker` \| `headphones` \| `none` \| `unknown` | no (default `unknown`) | How the beat was heard while recording. `none` means no beat played (uploads). |
+| `beat_position` | float, 0…600 | no | Beat time, in seconds, at the moment the recorder started, before any latency correction. Helps the engine find the beat inside the take. |
+
+The engine looks for beat bleed when `monitor` is `speaker` or `unknown` and the project has an instrumental. It skips the search for `headphones` and `none`.
+
+### Response: vocal source metadata (`state.sources[kind]`)
+
+Existing fields stay: `url`, `duration`, `peaks`, `offset`, `name`, `original_url`.
+
+| Field | Type | Meaning |
 |---|---|---|
-| Codex | `codex/application-integration` | `frontend/`, FastAPI routes and orchestration in `backend/app.py`, recording ingest integration, persistence, storage, tests and deployment |
-| Claude | `claude/audio-engines` | Analysis, production planning, vocal processing, accompaniment, mixing, mastering and evaluation. The existing CPU and model adapters are the starting point in `backend/engines.py`, `backend/music_analysis.py`, and `backend/providers.py`. |
+| `url` | string | **The file to play and produce.** `clean.wav` when bleed was removed, otherwise `level.wav`. |
+| `raw_url` | string | `source.wav`: the take decoded to PCM with no processing. For A/B and recovery. |
+| `level_url` | string | `level.wav`: level-matched, no bleed removal. |
+| `clean_url` | string \| null | `clean.wav` when bleed removal ran, else `null`. |
+| `loudness` | `{integrated_lufs, peak_dbfs}` | Measured on the raw take |
+| `suggested_gain` | float | Default channel gain for preview and mix |
+| `processing` | object | See below |
+| `sync` | object | See below |
 
-Branch from the reviewed shared baseline. If an engine needs a new application field or hook, propose the contract change first and let the owner of the calling code wire it in. Keep fixtures synthetic or appropriately licensed. Keep inference services optional and their addresses and credentials in the server environment.
+`processing`:
 
-## Current callable interfaces
+```json
+{
+  "version": 1,
+  "gain_db": 14.2,
+  "limiter_db": 0.0,
+  "clipped_ratio": 0.0,
+  "bleed": {"searched": true, "detected": true, "removed": true,
+             "reduction_db": 21.4, "delay_ms": 182.5, "confidence": 0.93}
+}
+```
+
+`sync`:
+
+```json
+{"method": "measured", "offset": 3.1825, "estimated_offset": 3.141, "correction_ms": 41.5}
+```
+
+- `method` is `measured` when the offset came from the beat inside the take (confidence ≥ 0.6), otherwise `estimated` (the UI's `offset`, unchanged) and `correction_ms` is `null`.
+- `correction_ms` is how far the UI's estimate was off. Adding it to the current latency setting calibrates that setting for this phone and route.
+
+### Instrumental metadata
+
+Adds `loudness` and `suggested_gain`. The beat file itself is not changed, so the recording monitor stays as loud as the artist expects.
+
+### Gain targets
+
+- Vocal proxies: −16 LUFS integrated, peaks at or below −1 dBFS (look-ahead limiter, no added delay).
+- Instrumental `suggested_gain`: places the beat at −20 LUFS, so vocals sit about 4 dB above it by default.
+
+## 3. Production
+
+`produce()` reads each vocal's `url` (cleaned or level-matched). First-mix gains: the beat uses its `suggested_gain`; each produced vocal stem gets the gain that returns it to −16 LUFS after the vocal chain (`engines.default_gain`), so vocals sit about 4 dB over the beat. Projects made before this contract keep the old fixed gains. Remix keeps the artist's channel gains.
+
+Processing time: the cleanup runs inside the upload request and takes about 0.12 × the take length on 2 vCPU (3-minute take ≈ 22 s). Moving it to a background job is a planned follow-up.
+
+## 4. Media files
+
+`GET /api/projects/{project}/media/{folder}/{name}` serves: `original`, `source.wav`, `level.wav`, `clean.wav`, `master.wav`, `master.mp3` and the stem names.
+
+## 5. Planned (A9 / C13): clips and takes
+
+A lane will hold an ordered list of clips: `{id, take_id, start, offset_in_take, length, gain, fades}`. Takes stay immutable files. Trim, split, move and punch-in only edit clip records, which keeps undo and redo as a list of state snapshots. Design to be agreed before any code.
+
+## 6. Application integration (v2)
+
+Branch ownership follows `WORK_ASSIGNMENTS.md`: `claude/audio-engine` and `codex/application-integration`.
+
+### Current callable interfaces
 
 The existing Pydantic models and Python signatures are authoritative. They also define the compatibility surface for a replaceable engine.
 
@@ -32,7 +112,7 @@ Source bytes are append-only. The app owns project directories, object keys, SQL
 
 Current production processes each recorded vocal as a lead and preserves its timeline position. Optional generated layers inherit the chosen vocal’s arrangement offset and have separate media and mixer channels. A production keeps only the requested roles the validated plan provides. Manual arrangement lanes, original media, and legacy versions remain compatible.
 
-## Application API
+### Application API
 
 - `POST /api/projects` creates a workspace project. `POST /api/projects/{project}/tracks` adds a labeled vocal lane.
 - `POST /api/projects/{project}/source/{track}` accepts multipart `file` and optional timeline `offset` in seconds. The returned project contains the authenticated URLs for source playback and original bytes. `PATCH /api/projects/{project}/source/{track}/offset` accepts a `delta_ms` of −10 or +10.
@@ -40,16 +120,24 @@ Current production processes each recorded vocal as a lead and preserves its tim
 - `GET /api/projects/{project}/jobs/{job}` returns `status` as `running`, `complete`, or `failed`, with `stage`, `error`, and `project`. `stage` reports the current or last real phase. Stages can finish between polls. Production uses `queued`, `analyzing`, `planning`, `rendering`, `mixing`, `mastering`, `verifying`, `encoding`, and `saving`. Remix begins at mixing after queuing. Generation uses `queued`, `generating`, `importing`, and `saving`. A completed job includes the project. Failed jobs include a user-facing error. Jobs remain process-local, while saved project versions and media persist.
 - `POST /api/projects/{project}/restore/{version}` restores a saved snapshot. A version provides its playable master WAV and MP3 paths. Project authorization also gates individual stems and exports.
 
-## Handoff acceptance
+### Handoff acceptance
 
 Provide a reproducible command, dependency and model revisions, license sources, fixture provenance, and playable input and output. Include duration, format, intelligibility or quality limits, and any genuine runtime blocker. Generation stays opt-in until a compatible provider has produced and passed verification on real audio. Keep the existing CPU pipeline available throughout integration.
 
-## Version 2 additions
+### Version 2 additions
 
 Production accepts optional generated_layers (up to five known roles) and layer_source (a recorded vocal track ID). When omitted, the request uses the first recorded vocal for analysis and adds no generated stems. Each generated stem includes its generated_from track ID and is independently playable and mixable. Completed versions may contain quality, analysis, generated_layers, and layer_source. The analysis can include first-12-second vocal pitch and voiced fraction when Librosa is enabled.
 
 POST /api/projects/{project}/versions/{version}/approve remembers that version’s style for new projects. This does not preselect generated tracks. Mixer requests allow up to 23 channels, including optional stems.
 
-## Optional CPU DSP providers
+### Optional CPU DSP providers
 
 The render contract remains the same across providers. DeepFilterNet processes only a staged copy of the lead source when the plan requests noise reduction. DASP-PyTorch applies the plan's lead EQ and compression before the existing effects and clip delay. Matchering accepts the assembled mix and the project's authorized reference. The render response includes `mastering_provider` as `ffmpeg` or `matchering`. The quality stage measures the actual export in both cases. See [BUILD_PLAN.md](BUILD_PLAN.md) for the opt-in runtime configuration.
+
+## Change log
+
+| Date | Change | Agreed by |
+|---|---|---|
+| 2026-12-11 | Initial contract | Claude (proposed), Codex (pending) |
+| 2026-12-11 | `latency_hint_ms` replaced by `correction_ms`; produced vocal gains from stem loudness | Claude (proposed), Codex (pending) |
+| 2026-12-12 | Integrated main capture and cleanup contract with v2 engine interfaces and job payloads; confirmed branch names | Claude and Codex |
