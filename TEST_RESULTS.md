@@ -164,3 +164,9 @@ Merged `origin/main` at `8940fbf` into `codex/application-integration`. The resu
 Physical iPhone Safari, loudspeaker and AirPods routing, real interruption recovery, and export to Files still require device checks. The measured-sync display used a mocked metadata response over a real upload. The audio pytest separately verifies real measured timing on a synthetic bleed fixture.
 
 The first hosted run passed the build, audio suite, production and Chromium checks. Linux WebKit flagged page overflow at the mobile viewport. Added mobile root overflow containment and viewport diagnostics to the smoke test before rerunning the workflow.
+
+### Recording monitor release, 2026-12-13
+
+[CI passed](https://github.com/tannerjt1990-sys/twin-studio-/actions/runs/49079318534) at `75bde19`. Chromium verified unity gain at the default beat level and proportional attenuation when the fader is lowered. Railway reported deployment 8508687915 successful at that commit. The live health check returned ok with Supabase.
+
+The post-release branch adds source-level vocal previews, a muted output for the meter and a speaker-measured latency label. The build and Chromium microphone and upload tests passed locally. Under concurrent browser load Linux WebKit timed out waiting for single-track playback. The standalone rerun passed. Physical iPhone routing and meter behavior remain unverified.

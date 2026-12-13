@@ -125,6 +125,7 @@ function App() {
   const preview = useRef<{clips: Awaited<ReturnType<StudioAudio['prepare']>>; time: number; position: number} | null>(null)
   const previewEpoch = useRef(0)
   const previewChannels = useRef<Channel[]>([])
+  const previewGainEdits = useRef(new Set<string>())
   const recordMonitor = useRef<{time: number} | null>(null)
   const recordingStart = useRef(0)
   const uploadTarget = useRef('')
@@ -153,7 +154,18 @@ function App() {
   const selectedAudio = selectedSource || media[selected]
   const current = mode === 'Produced' ? active?.master : mode === 'Track' && selectedAudio ? {...selectedAudio, url:(rawTrack === selected && selectedAudio.raw_url) || selectedAudio.url} : undefined
   const canPlay = mode === 'Original' ? arrangement.length > 0 : !!current
-  previewChannels.current = channels.filter(channel => project?.sources[channel.track])
+  function arrangementChannels(mixer: Channel[]) {
+    return mixer.flatMap(channel => {
+      const source = project?.sources[channel.track]
+      if (!source) return []
+      // A rendered stem has different loudness from its source. Keep explicit fader edits.
+      const useSource = channel.track !== 'instrumental' && !previewGainEdits.current.has(channel.track)
+      return [{...channel, gain:useSource ? source.suggested_gain ?? channel.gain : channel.gain}]
+    })
+  }
+  previewChannels.current = arrangementChannels(channels)
+  const selectedGain = (mode === 'Produced' ? undefined : previewChannels.current.find(c => c.track === selected)?.gain)
+    ?? channels.find(c => c.track === selected)?.gain ?? 1
   const total = Math.max(0, ...tracks.map(([id]) => (media[id]?.offset || 0) + (media[id]?.duration || 0)), active?.master.duration || 0)
   const timelineDuration = Math.max(15, Math.ceil(Math.max(total, recording ? position : 0) / 5) * 5)
 
@@ -182,6 +194,8 @@ function App() {
     setProjects(all => all.some(p => p.id === next.id) ? all.map(p => p.id === next.id ? next : p) : [next, ...all])
     setStyle(next.style)
     setDirty(false)
+    if (!keepVocalLevels) previewGainEdits.current.clear()
+    if (newSource) previewGainEdits.current.delete(newSource)
     setChannels(previous => starterChannels(next).map(channel =>
       (keepVocalLevels ? (channel.track === newSource ? undefined : previous.find(c => c.track === channel.track)) :
         next.mix_stale ? undefined : next.active?.channels.find(c => c.track === channel.track)) || channel))
@@ -378,7 +392,10 @@ function App() {
         const inputs = stream.getAudioTracks()
         const mic = sound.context.createMediaStreamSource(stream)
         const analyser = sound.context.createAnalyser()
-        mic.connect(analyser)
+        // Keep the meter in the active render graph without feeding mic audio back.
+        const silentOutput = sound.context.createGain()
+        silentOutput.gain.value = 0
+        mic.connect(analyser).connect(silentOutput).connect(sound.context.destination)
         const samples = new Float32Array(analyser.fftSize)
         let frame = 0
         let meterAt = -Infinity
@@ -401,6 +418,7 @@ function App() {
           cancelAnimationFrame(frame)
           mic.disconnect()
           analyser.disconnect()
+          silentOutput.disconnect()
           inputs.forEach(track => {
             track.removeEventListener('ended', interrupt)
             track.removeEventListener('mute', interrupt)
@@ -503,9 +521,10 @@ function App() {
   })
 
   function changeChannel(track: string, values: Partial<Channel>) {
+    if (values.gain !== undefined) previewGainEdits.current.add(track)
     const next = channels.map(channel => channel.track === track ? {...channel, ...values} : channel)
     setChannels(next)
-    if (preview.current) studioAudio.current?.update(next.filter(channel => project?.sources[channel.track]))
+    if (preview.current) studioAudio.current?.update(arrangementChannels(next))
     if (active) setDirty(true)
   }
 
@@ -685,8 +704,8 @@ function App() {
           </div>
           <div className="arrangement-foot">
             <div className="track-gain"><Volume2 size={16}/><label htmlFor="gain">{tracks.find(t => t[0]===selected)?.[1]}</label>
-            <input id="gain" aria-label="Selected track volume" type="range" min="0" max="2" step=".01" value={channels.find(c=>c.track===selected)?.gain ?? 1} disabled={!media[selected] || !!busy || recording} onChange={e => changeChannel(selected,{gain:Number(e.target.value)})}/>
-            <span>{Math.round((channels.find(c=>c.track===selected)?.gain ?? 1)*100)}%</span>
+            <input id="gain" aria-label="Selected track volume" type="range" min="0" max="2" step=".01" value={selectedGain} disabled={!media[selected] || !!busy || recording} onChange={e => changeChannel(selected,{gain:Number(e.target.value)})}/>
+            <span>{Math.round((selectedGain)*100)}%</span>
             {dirty && !project?.mix_stale && <button className="apply-mix" disabled={!!busy} onClick={() => void mix()}>Apply mix</button>}</div>
             <div className="zoom"><button className="icon-button" aria-label="Zoom out" disabled={zoom<=1} onClick={() => setZoom(zoom-.5)}><ChevronLeft size={15}/></button><span>{zoom*100}%</span><button className="icon-button" aria-label="Zoom in" disabled={zoom>=3} onClick={() => setZoom(zoom+.5)}><ChevronRight size={15}/></button></div>
           </div>
@@ -710,7 +729,7 @@ function App() {
                 saveLatency(latency + (selectedSource.sync?.correction_ms ?? 0))
                 setCalibratedTake(selectedSource.url)
                 setRecordingNotice('Measured correction added to recording latency.')
-              }}>Apply {Math.round(selectedSource.sync.correction_ms)} ms to latency</button>}
+              }}>Apply speaker-measured {Math.round(selectedSource.sync.correction_ms)} ms to latency</button>}
           </>}
         </div>}
         {project?.mix_stale && <p className="produce-note">Export uses your last mix. Produce again to include arrangement changes.</p>}

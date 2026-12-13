@@ -52,6 +52,11 @@ async function run(type, settings, record) {
         Object.defineProperty(navigator, 'audioSession', {value:session, configurable:true})
       }
       const Audio = window.AudioContext || window.webkitAudioContext
+      const connectAnalyser = AnalyserNode.prototype.connect
+      AnalyserNode.prototype.connect = function (output, ...args) {
+        window.meterOutput = output
+        return connectAnalyser.call(this, output, ...args)
+      }
       const create = Audio.prototype.createBufferSource
       window.mixSources = []
       Audio.prototype.createBufferSource = function () {
@@ -126,6 +131,7 @@ async function run(type, settings, record) {
         const monitorGain = await page.evaluate(()=>window.mixSources.at(-1).gain)
         assert.ok(Math.abs(monitorGain-expectedGain)<.001, `Monitor gain ${monitorGain}, expected ${expectedGain}`)
         await page.waitForFunction(()=>document.querySelector('meter')?.value>.005)
+        assert.equal(await page.evaluate(()=>window.meterOutput.gain.value),0)
         await page.waitForTimeout(1100)
         const saved = page.waitForResponse(response => response.url().includes('/source/vocal-') && response.request().method()==='POST')
         if (interrupted) await page.evaluate(()=>window.micTrack.dispatchEvent(new Event('ended')))
@@ -247,9 +253,15 @@ async function run(type, settings, record) {
       await page.waitForFunction(()=>document.querySelector('audio').currentTime>0.15)
       await page.getByRole('button',{name:'Pause',exact:true}).click()
     }
+    const beforePreview = await page.evaluate(()=>window.mixSources.length)
+    await scrubber.focus()
+    await page.keyboard.press('Home')
     await page.getByRole('button',{name:'Arrangement',exact:true}).click()
     await page.getByRole('button',{name:'Play',exact:true}).click()
     await page.waitForFunction(()=>Number(document.querySelector('[aria-label="Playhead position"]').value)>.15)
+    const previewGains = await page.evaluate(start=>window.mixSources.slice(start).map(source=>source.gain),beforePreview)
+    assert.equal(previewGains[1],previewSources[verse].suggested_gain)
+    assert.equal(previewGains[2],previewSources[(await loadProject()).lanes[1].id].suggested_gain)
     await page.getByRole('button',{name:'Produced',exact:true}).click()
     await page.getByRole('button',{name:'Play',exact:true}).click()
     await page.waitForFunction(()=>document.querySelector('audio').currentTime>0.15)
@@ -279,7 +291,7 @@ async function run(type, settings, record) {
     await page.getByRole('button',{name:'Select Verse 2 clip',exact:true}).waitFor()
     await page.getByText('Synced from beat',{exact:true}).waitFor()
     const latencyBeforeSync = await page.evaluate(()=>Number(localStorage.getItem('twnn-recording-latency-ms')))
-    await page.getByRole('button',{name:'Apply -35 ms to latency'}).click()
+    await page.getByRole('button',{name:'Apply speaker-measured -35 ms to latency'}).click()
     assert.equal(await page.evaluate(()=>Number(localStorage.getItem('twnn-recording-latency-ms'))),latencyBeforeSync-35)
     const updatedProject = await loadProject()
     assert.equal(updatedProject.active.id, originalProject.active.id)
