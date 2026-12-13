@@ -115,7 +115,7 @@ async function run(type, settings, record) {
       await page.evaluate(()=>window.setHeadset(false))
       await page.waitForFunction(()=>document.querySelector('.capture-route select').value==='speaker')
       await recordingRoute.selectOption('headphones')
-      const capture = async (monitor, interrupted = false) => {
+      const capture = async (monitor, interrupted = false, expectedGain = 1) => {
         await scrubber.focus()
         await page.keyboard.press('Home')
         for (let i=0;i<20;i++) await page.keyboard.press('ArrowRight')
@@ -123,8 +123,8 @@ async function run(type, settings, record) {
         await page.getByRole('button',{name:'Record',exact:true}).click()
         await page.getByRole('button',{name:'Stop recording'}).waitFor()
         await page.waitForFunction(count=>window.mixSources.length===count+1 && !window.mixSources.at(-1).stopped,previouslyStarted)
-        assert.ok(Math.abs(await page.evaluate(()=>window.mixSources.at(-1).gain) -
-          (await loadProject()).sources.instrumental.suggested_gain) < .001)
+        const monitorGain = await page.evaluate(()=>window.mixSources.at(-1).gain)
+        assert.ok(Math.abs(monitorGain-expectedGain)<.001, `Monitor gain ${monitorGain}, expected ${expectedGain}`)
         await page.waitForFunction(()=>document.querySelector('meter')?.value>.005)
         await page.waitForTimeout(1100)
         const saved = page.waitForResponse(response => response.url().includes('/source/vocal-') && response.request().method()==='POST')
@@ -149,7 +149,12 @@ async function run(type, settings, record) {
       assert.ok(Math.abs(adjusted-before-.24)<.09, `Saved offset changed by ${adjusted-before}s`)
       assert.equal(await page.evaluate(()=>localStorage.getItem('twnn-recording-latency-ms')),'240')
       await recordingRoute.selectOption('speaker')
-      await capture('speaker',true)
+      const beatGain = (await loadProject()).sources.instrumental.suggested_gain
+      const reducedGain = Math.floor(beatGain * 50) / 100
+      await page.getByRole('button',{name:'Select Instrumental clip'}).click()
+      await page.locator('#gain').fill(String(reducedGain))
+      await page.getByRole('button',{name:'Select Verse 1 clip'}).click()
+      await capture('speaker',true,reducedGain / beatGain)
       await page.evaluate(()=>window.setHeadset(true))
       assert.equal(await recordingRoute.inputValue(),'speaker')
       assert.equal(await page.evaluate(()=>localStorage.getItem('twnn-recording-mode')),'speaker')
@@ -192,7 +197,7 @@ async function run(type, settings, record) {
     await page.waitForFunction(count=>window.mixSources.length===count+3, previouslyStarted)
     const started = await page.evaluate(count=>window.mixSources.slice(count),previouslyStarted)
     const previewSources = (await loadProject()).sources
-    assert.ok(Math.abs(started[0].gain-previewSources.instrumental.suggested_gain)<.001)
+    assert.ok(Math.abs(started[0].gain-(record ? Math.floor(previewSources.instrumental.suggested_gain * 50) / 100 : previewSources.instrumental.suggested_gain))<.001)
     assert.equal(started[1].gain,previewSources[verse].suggested_gain)
     assert.equal(started[2].gain,0)
     assert.equal(started[0].when,started[2].when)

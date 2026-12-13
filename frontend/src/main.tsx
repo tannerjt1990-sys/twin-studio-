@@ -440,8 +440,10 @@ function App() {
         recorder.current = device
         recordingStart.current = startAt
         if (sound && decoded && beat) {
+          const channelGain = channels.find(channel => channel.track === 'instrumental')?.gain ?? beat.suggested_gain ?? .62
+          const monitorGain = channelGain === 0 ? 0 : Math.min(1, channelGain / (beat.suggested_gain ?? channelGain))
           const time = sound.start(decoded, startAt, [{
-            track:'instrumental', gain:channels.find(channel => channel.track === 'instrumental')?.gain ?? beat.suggested_gain ?? .62,
+            track:'instrumental', gain:monitorGain,
             mute:false, solo:false,
           }])
           recordMonitor.current = {time}
