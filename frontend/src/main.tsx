@@ -388,7 +388,7 @@ function App() {
       const startAt = Math.min(600, position)
       const session = audioSession()
       const listenMode = recordingMode
-      const backing = monitorPlan(arrangement, arrangementChannels(channels), captureTrack, beat?.suggested_gain, overdub)
+      const backing = monitorPlan(arrangement, arrangementChannels(channels), captureTrack, beat?.suggested_gain, overdub && listenMode === 'headphones')
       if (beat && startAt >= beat.duration && backing.clips.some(clip => clip.track === 'instrumental')) {
         throw new Error('Move the playhead earlier to record over the beat.')
       }
@@ -740,8 +740,10 @@ function App() {
             }}><option value="speaker">Speaker</option><option value="headphones">Headphones</option></select>
           </label>}
           {captureTrack && arrangement.some(clip => clip.track !== captureTrack && clip.track !== 'instrumental') &&
-            <label className="overdub"><input type="checkbox" checked={overdub} disabled={recording || !!busy}
-              onChange={event => setOverdub(event.target.checked)}/> Hear other vocals while recording</label>}
+            <label className="overdub"><input type="checkbox" checked={overdub && recordingMode === 'headphones'} disabled={recordingMode === 'speaker' || recording || !!busy}
+              onChange={event => setOverdub(event.target.checked)}/> Hear other vocals while recording
+              {recordingMode === 'speaker' && <small>Headphones only</small>}
+            </label>}
           <div className="capture-copy"><div className="capture-mark"><Mic size={23}/></div><div><h2>{recording ? `Recording ${captureLabel} · ${clock(elapsed)}` : captureLabel || 'Record your vocals'}</h2><p>{recording ? 'Tap Stop to save your take.' : captureTrack ? 'Record or upload audio to this track.' : 'Add a vocal track to start recording.'}</p></div></div>
           <div className="capture-buttons">
             {captureTrack ? <>

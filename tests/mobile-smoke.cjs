@@ -69,7 +69,7 @@ async function run(type, settings, record) {
           return connect.call(this, node)
         }
         source.start = function (when, offset) {
-          entry = {when, offset, gain:gain.value, get liveGain() { return gain.value }, stopped:false}
+          entry = {when, offset, duration:source.buffer.duration, gain:gain.value, get liveGain() { return gain.value }, stopped:false}
           window.mixSources.push(entry)
           return start.call(this, when, offset)
         }
@@ -217,7 +217,28 @@ async function run(type, settings, record) {
     await upload()
     await page.getByRole('button',{name:'Select Hook clip',exact:true}).waitFor()
     if (record) {
-      await page.getByLabel('Hear other vocals while recording').check()
+      const overdub = page.getByLabel('Hear other vocals while recording')
+      await recordingRoute.selectOption('headphones')
+      await overdub.check()
+      // Keep the headphone preference on while switching routes with an audible verse.
+      await recordingRoute.selectOption('speaker')
+      assert.ok(await overdub.isDisabled())
+      assert.ok(!await overdub.isChecked())
+      await page.getByText('Headphones only', {exact:true}).waitFor()
+      await page.getByRole('button',{name:'Return to start'}).click()
+      const speakerStart = await page.evaluate(()=>window.mixSources.length)
+      await page.getByRole('button',{name:'Record',exact:true}).click()
+      await page.getByRole('button',{name:'Stop recording'}).waitFor()
+      await page.waitForTimeout(1200)
+      const speakerSave = page.waitForResponse(r=>r.url().includes('/source/vocal-') && r.request().method()==='POST')
+      await page.getByRole('button',{name:'Stop recording'}).click()
+      const speakerResult = await speakerSave
+      assert.equal(speakerResult.status(),200)
+      const speakerSources = await page.evaluate(start=>window.mixSources.slice(start),speakerStart)
+      assert.equal(speakerSources.length,1,'Speaker must never monitor another vocal')
+      assert.ok(Math.abs(speakerSources[0].duration-(await speakerResult.json()).sources.instrumental.duration)<.05)
+      await recordingRoute.selectOption('headphones')
+      assert.ok(await overdub.isChecked())
       await page.getByRole('button',{name:'Return to start'}).click()
       const firstSource = await page.evaluate(()=>window.mixSources.length)
       await page.getByRole('button',{name:'Record',exact:true}).click()
