@@ -19,7 +19,7 @@ from tests.audio import metrics as M
 def evaluate(scenario: F.Scenario) -> tuple[dict, F.Take, np.ndarray]:
     take = F.make_take(scenario)
     started = time.perf_counter()
-    cleaned, report = V.remove_bleed(take.mic, take.beat, take.nominal)
+    cleaned, report = V.remove_bleed(take.mic, take.played, take.nominal)
     seconds = time.perf_counter() - started
     active, silent = M.vocal_activity(take.vocal)
     before, after = M.align(take.vocal, take.mic), M.align(take.vocal, cleaned)
@@ -46,11 +46,11 @@ def main() -> None:
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
     results = []
-    for index, scenario in enumerate(F.SCENARIOS):
+    for index, scenario in enumerate(F.SCENARIOS + F.REAL_SCENARIOS):
         result, take, cleaned = evaluate(scenario)
         results.append(result)
         print(json.dumps(result))
-        if args.samples and index in (0, 1, 6, 9):
+        if args.samples and index in (0, 1, 6, 9, 11, 14):
             args.samples.mkdir(parents=True, exist_ok=True)
             stem = f"{index:02d}"
             V.write_wav(args.samples / f"{stem}-before.wav", take.mic / max(np.abs(take.mic).max(), 1e-9) * .7)

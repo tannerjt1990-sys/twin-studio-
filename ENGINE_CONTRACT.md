@@ -24,6 +24,7 @@ Multipart form fields:
 | `offset` | float, −2…600 | no (default 0) | Timeline position the UI estimated for the take, latency setting included |
 | `monitor` | `speaker` \| `headphones` \| `none` \| `unknown` | no (default `unknown`) | How the beat was heard while recording. `none` means no beat played (uploads). |
 | `beat_position` | float, 0…600 | no | Beat time, in seconds, at the moment the recorder started, before any latency correction. Helps the engine find the beat inside the take. |
+| `monitor_tracks` | comma-separated source IDs, ≤ 2000 chars | no (default empty) | Other vocal sources that played from the loudspeaker during the take (overdub monitoring). Unknown IDs and the take's own lane are ignored. The engine uses each one's current `url` and `offset` as an extra bleed reference. Send it only for `speaker` takes. |
 
 The engine looks for beat bleed when `monitor` is `speaker` or `unknown` and the project has an instrumental. It skips the search for `headphones` and `none`.
 
@@ -146,6 +147,12 @@ Projects may include `takes`, a map of vocal lane IDs to ordered source metadata
 
 Produce accepts an optional `arrangement` array of up to 18 channel controls. A nonempty array must cover every non-reference source once. The application applies gain relative to each source default, mute and solo to the first mix. Omission preserves legacy behavior. No provider API changes.
 
+### Engine processing v2 (Claude, 2026-12-17)
+
+- `processing.version` is 2. New fields: `processing.noise_floor_db` (steady noise relative to speech, null when not measured), `processing.noise_reduction_db` (0 or the applied maximum, 10), `processing.bleed.references` (number of reference channels: 2 for a stereo beat, plus one per monitored vocal).
+- `clean.wav` exists when bleed was removed **or** steady-noise reduction ran. Noise reduction runs only on takes without bleed removal and with a noise floor within 20 dB of the speech.
+- Speaker-mode overdubs: with `monitor_tracks`, earlier vocals heard from the loudspeaker are removed along with the beat. The application may now enable "Hear other vocals while recording" in Speaker mode when it sends `monitor_tracks`.
+
 ## Change log
 
 | Date | Change | Agreed by |
@@ -155,3 +162,4 @@ Produce accepts an optional `arrangement` array of up to 18 channel controls. A 
 | 2026-12-12 | Integrated main capture and cleanup contract with v2 engine interfaces and job payloads; confirmed branch names | Claude and Codex |
 | 2026-12-12 | Documented application version restore and the additive `mix_stale` field | Codex, for cross-review |
 | 2026-12-17 | Added vocal take history, take selection and arrangement controls for production | Codex, for cross-review |
+| 2026-12-17 | `monitor_tracks` upload field, processing v2 (noise floor and reduction, reference count), speaker-mode overdub cleanup | Claude, for cross-review |

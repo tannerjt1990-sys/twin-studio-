@@ -148,6 +148,12 @@ def test_upload_hook_returns_contract_fields(tmp_path, monkeypatch):
     assert abs(vocal["offset"] - take.truth) < .003
     for key in ("url", "raw_url", "level_url", "clean_url"):
         assert client.get(vocal[key]).status_code == 200
+    # Overdub in speaker mode: the first take also played, so it is a reference too.
+    lane2 = client.post(f"/api/projects/{pid}/tracks", json={"label": "Hook"}).json()["lanes"][-1]["id"]
+    state = client.post(f"/api/projects/{pid}/source/{lane2}",
+                        data={"offset": str(take.nominal), "monitor": "speaker", "monitor_tracks": f"{lane},bogus"},
+                        files={"file": ("take2.wav", wav_bytes(take.mic), "audio/wav")}).json()
+    assert state["sources"][lane2]["processing"]["bleed"]["references"] == 3
     # Headphone takes skip the bleed search and keep the UI's offset.
     state = client.post(f"/api/projects/{pid}/source/{lane}", data={"offset": "1.5", "monitor": "headphones"},
                         files={"file": ("take.wav", wav_bytes(take.vocal), "audio/wav")}).json()
@@ -158,3 +164,44 @@ def test_upload_hook_returns_contract_fields(tmp_path, monkeypatch):
     produced = client.post(f"/api/projects/{pid}/produce", json={"style": "Clean"}).json()
     gains = {c["track"]: c["gain"] for c in produced["active"]["channels"]}
     assert gains["instrumental"] == state["sources"]["instrumental"]["suggested_gain"]
+
+
+REAL_SPEAKER = [s for s in F.REAL_SCENARIOS if not s.headphones and s.overdub_db is None and s.noise_db is None]
+
+
+@pytest.mark.parametrize("scenario", REAL_SPEAKER, ids=lambda s: s.name.split(":")[1].strip())
+def test_real_voice_bleed_removed(scenario):
+    take = F.make_take(scenario)
+    cleaned, report = V.remove_bleed(take.mic, take.played, take.nominal)
+    active, silent = M.vocal_activity(take.vocal)
+    before, after = M.align(take.vocal, take.mic), M.align(take.vocal, cleaned)
+    assert report.removed and abs(report.beat_position - take.truth) * 1000 < 2.0
+    assert M.gap_reduction(take.mic, cleaned, silent) > 14.0
+    assert M.si_sdr(after, take.vocal) - M.si_sdr(before, take.vocal) > 10.0
+    assert abs(M.level_change(after, take.vocal, active)) < 2.0
+
+
+def test_overdub_ghost_removed_when_all_played_audio_is_known():
+    take = F.make_take(next(s for s in F.REAL_SCENARIOS if s.overdub_db is not None))
+    beat_only, _ = V.remove_bleed(take.mic, take.beat, take.nominal)
+    everything, report = V.remove_bleed(take.mic, take.played, take.nominal)
+    active, silent = M.vocal_activity(take.vocal)
+    score = lambda audio: M.si_sdr(M.align(take.vocal, audio), take.vocal)
+    assert report.references == 3                                   # beat L, beat R, earlier vocal
+    assert score(everything) - score(beat_only) > 5.0               # the ghost is gone
+    assert M.gap_reduction(take.mic, everything, silent) > 15.0
+    assert abs(report.beat_position - take.truth) * 1000 < 2.0
+
+
+def test_noise_reduction_only_on_noisy_takes():
+    quiet = F.make_take(F.Scenario("quiet", voice_variant="real", headphones=True))
+    out, floor, applied = V.reduce_noise(quiet.mic)
+    assert applied == 0 and np.array_equal(out, quiet.mic)
+    noisy = F.make_take(F.Scenario("noisy", voice_variant="real", headphones=True, noise_db=-15))
+    out, floor, applied = V.reduce_noise(noisy.mic)
+    active, silent = M.vocal_activity(noisy.vocal)
+    before, after = M.align(noisy.vocal, noisy.mic), M.align(noisy.vocal, out)
+    assert applied > 0 and floor > V.NOISE_TRIGGER_DB
+    assert M.si_sdr(after, noisy.vocal) - M.si_sdr(before, noisy.vocal) > 2.0
+    assert M.spectral_distortion(after, noisy.vocal, active) < M.spectral_distortion(before, noisy.vocal, active)
+    assert abs(M.level_change(after, noisy.vocal, active)) < 1.0

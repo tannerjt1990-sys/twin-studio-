@@ -32,6 +32,11 @@ Record with the iPhone's built-in microphone while the beat plays from the built
 
 Nothing is overwritten. The app can always play `raw_url`, `level_url` or `clean_url`.
 
+## Overdubs and noise (v2)
+
+- **Speaker-mode overdubs.** When other vocal clips play from the loudspeaker during a take, the app sends their IDs in `monitor_tracks`. Each becomes another reference channel in the same echo-path solve (beat left, beat right, then one channel per vocal), so earlier vocals are removed with the beat instead of leaving a ghost. Alignment uses the sum of everything that played.
+- **Steady-noise reduction.** For takes without bleed removal, the noise spectrum is the bias-corrected 10th-percentile frame power per bin. It runs only when that floor is within 20 dB of the speech, with at most 10 dB of reduction and fast recovery at word onsets.
+
 ## Why two capture modes
 
 | | Speaker mode | Headphone mode |

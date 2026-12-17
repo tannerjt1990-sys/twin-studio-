@@ -79,6 +79,54 @@ Before these changes, the same raw take would have sat about 15 dB under the bea
 
 Before, after and voice-only WAVs for the baseline, loud-beat, speaker-distortion and phone-canceller scenarios are produced by `python -m tests.audio.bench --samples DIR` and published on a private listening page for the owner.
 
+### Audio engine v2 on 468ac9c, 2026-12-17 (Claude)
+
+`python -m pytest tests/audio -q` → **20 passed** (adds real-voice speaker takes, speaker-mode overdub cleanup, noise reduction, and `monitor_tracks` through the upload API).
+
+Real voice: JFK's 1961 inaugural excerpt (US public domain, 16 kHz, SHA-256 `59dfb9a4…`, the same file CI downloads), played against the synthesized beat through the simulated phone speaker and room, AAC 128 kbps.
+
+| Scenario | Cleaned | Sync error (ms) | Beat cut in gaps (dB) | Vocal SI-SDR before → after (dB) | Voice level change (dB) | Spectral distortion before → after (dB) |
+|---|---|---|---|---|---|---|
+| real voice: beat 6 dB over voice | yes | 0.01 | 16.1 | -8.1 → 6.9 | -0.4 | 17.03 → 8.4 |
+| real voice: loud beat 12 dB over voice | yes | 0.01 | 15.6 | -13.7 → -0.4 | 1.1 | 20.96 → 11.26 |
+| real voice: speaker distortion | yes | 0.01 | 17.5 | -11.0 → 5.1 | -0.2 | 19.1 → 9.41 |
+| real voice: overdub, earlier vocal leaks too | yes | 0.02 | 17.6 | -8.7 → 6.9 | -0.5 | 18.95 → 8.8 |
+| real voice: noisy room (noise 30 dB under voice) | yes | 0.01 | 12.2 | -2.0 → 7.0 | -0.7 | 13.28 → 8.16 |
+| real voice: headphones, quiet room | no | — | 0.0 | 37.9 → 37.9 | -0.0 | 1.12 → 1.12 |
+
+Overdub in Speaker mode (earlier vocal leaking at the same level as the new voice): beat-only cleanup leaves a ghost (SI-SDR −1.5 dB, 9.4 dB in gaps). With the earlier vocal as a second reference: **+6.9 dB, 17.6 dB in gaps**, sync 0.02 ms.
+
+Steady-noise reduction on headphone takes (real voice, hiss plus 60 Hz hum):
+
+| Noise vs voice | Runs | SI-SDR (dB) | Spectral distortion (dB) | Voice level change |
+|---|---|---|---|---|
+| −35 dB | no | 31.7 → 31.7 | 2.10 → 2.10 | 0.0 dB |
+| −25 dB | no | 23.0 → 23.0 | 4.21 → 4.21 | 0.0 dB |
+| −15 dB | yes | 13.2 → 16.5 | 8.12 → 6.66 | −0.4 dB |
+
+Lower trigger levels removed more noise but dulled clean speech, so the engine runs it only on clearly noisy takes.
+
+#### End to end through the studio API (`python -m tests.audio.e2e_measure`)
+
+The same real-voice speaker take, AAC-encoded like the phone upload, imported as a Speaker take (cleaned) and as a Headphones take (no leak removal), then produced (Clean) and exported.
+
+| Measurement | Speaker take (cleaned) | Headphones take (not cleaned) |
+|---|---|---|
+| Sync | measured, -0.4 ms error | estimated, 59.6 ms error (UI estimate) |
+| Beat in the vocal take, gaps | −15.8 dB | −2.4 dB |
+| Vocal SI-SDR of the take | -7.9 → 4.9 dB | -7.9 → -7.5 dB |
+| Spectral distortion of the take | 9.24 dB | 14.48 dB |
+| Vocal over beat in the mix | +4.3 dB | +4.3 dB |
+| Master WAV | -15.9 LUFS, -1.5 dBTP, 24-bit 48 kHz, decodes cleanly | -15.7 LUFS, -1.8 dBTP |
+| Master MP3 | -15.9 LUFS, -1.0 dBTP, 256 kbps, decodes cleanly | -15.7 LUFS, -1.6 dBTP |
+| MP3 vs WAV | correlation 0.9996, length +32.0 ms (encoder padding) | 0.999, +32.0 ms |
+
+Finding: on the Headphones-marked take, the leaked beat filled the gaps, so steady-noise reduction ran (10 dB) and treated the beat as noise. Picking the right mode matters. Codex can warn when a Headphones take's `processing.noise_floor_db` is above −20 dB.
+
+Regression on 468ac9c with this branch's engine: Chromium phone tests passed in `mic`, `upload` and `upload-layers` modes with the real voice; `tests.production_smoke --layers` passed. Synthetic scenario numbers are unchanged from 2026-12-11.
+
+Speed: about 0.18 × the take length on 2 vCPU here (4.3 s for a 24 s take; 6.7 s with an overdub reference).
+
 ## Application
 
 ### Parallel sprint checkpoint

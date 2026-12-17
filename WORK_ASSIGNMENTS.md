@@ -52,7 +52,10 @@ Status values: `todo`, `in progress`, `done`, `blocked`. "Device" means a physic
 | A6 | P1 | Synthetic echo fixtures (delays, rooms, beat levels, speaker distortion, stereo speakers, AAC encoding, moving phone) + metrics + pytest | A2 | `pytest tests/audio` passes; numbers in `TEST_RESULTS.md`; before/after WAV samples | done | 15 passed; 11 scenarios in `TEST_RESULTS.md` |
 | A7 | P1 | Recheck the vocal chain (compressor, EQ, echo) with normalized input | A1 | Produced vocal sits 2–5 dB above the beat on fixtures | done | +4.0 dB in all styles, stems unclipped |
 | A10 | P1 | Deeper linear cancellation (sub-band adaptive filter) and background-job processing for long takes | A2 | > 20 dB in gaps with voice present; upload returns quickly | todo | |
-| A8 | P3 | Per-lane AI layers (highs, lows, doubles, harmonies) as an option | A7 | Layers return without changing default output | todo | |
+| A8 | P3 | Per-lane AI layers (highs, lows, doubles, harmonies) as an option | A7 | Layers return without changing default output | done (Codex built, Claude reviewed 5fc0d2f) | Layers render from the processed take, stay off by default, mix independently; raw take byte-identical |
+| A11 | P1 | Speaker-mode overdub cleanup: every monitored clip becomes a bleed reference (`monitor_tracks`) | A2 | Earlier-vocal ghost removed; SI-SDR ≥ 5 dB better than beat-only reference | done (claude/audio-engine) | Real voice: −1.5 → +6.9 dB SI-SDR vs beat-only; 17.6 dB in gaps; sync 0.02 ms |
+| A12 | P1 | Gentle steady-noise reduction for noisy takes without bleed | A1 | No change on quiet takes; better SI-SDR and tone on noisy ones | done (claude/audio-engine) | Quiet: untouched. Noise 15 dB under voice: SI-SDR +3.3 dB, tone error 8.1 → 6.7 dB |
+| A13 | P1 | Real-voice fixtures and end-to-end measurements through the API (sync, loudness, true peak, balance, leakage, export integrity) | A2 | Numbers in `TEST_RESULTS.md`; playable samples | done (claude/audio-engine) | See TEST_RESULTS.md, 2026-12-17 |
 | A9 | P2 | Clip/take audio model for punch-in, loop takes, trim, split, move, undo (design in `ENGINE_CONTRACT.md`) | A1–A3 | Design reviewed by Codex | todo | |
 
 ### Codex (application)

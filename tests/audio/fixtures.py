@@ -135,6 +135,32 @@ def voice(seconds: float = 24.0, variant: str = "en-us+m3", gap: float = .9) -> 
     return (signal / np.abs(signal).max() * .5).astype(np.float32)
 
 
+JFK_SHA256 = "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e"
+JFK_URL = ("https://raw.githubusercontent.com/ggml-org/whisper.cpp/"
+           "b0a11594aec50892a02cd8d129eee2dfe93a8bb8/samples/jfk.wav")
+
+
+@lru_cache(maxsize=2)
+def real_voice(seconds: float = 24.0) -> np.ndarray:
+    """A real recorded voice: JFK's 1961 inaugural address excerpt (US public domain, 16 kHz),
+    the same file the CI downloads. Two passes with a pause, resampled to 48 kHz, peak -6 dBFS.
+    Set TWNN_REAL_VOICE to a local copy, or the file is downloaded and checked by hash."""
+    import hashlib
+    import os
+    import urllib.request
+    path = Path(os.getenv("TWNN_REAL_VOICE", Path(tempfile.gettempdir()) / "twnn-jfk.wav"))
+    if not path.is_file():
+        urllib.request.urlretrieve(JFK_URL, path)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != JFK_SHA256:
+        raise RuntimeError("The real voice fixture does not match its published hash.")
+    pcm = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-ac", "1",
+                          "-ar", str(RATE), "-f", "f32le", "pipe:1"], check=True, capture_output=True).stdout
+    speech = np.frombuffer(pcm, "<f4").astype(np.float64)
+    signal = np.concatenate([speech, np.zeros(int(1.2 * RATE)), speech * .8])
+    signal = np.pad(signal, (0, max(0, int(seconds * RATE) - len(signal))))[:int(seconds * RATE)]
+    return (signal / np.abs(signal).max() * .5).astype(np.float32)
+
+
 def room_response(rt60: float, direct_s: float, seed: int, drr_db: float = 12.0) -> np.ndarray:
     """Direct path, a few early reflections and an exponential tail."""
     rng = np.random.default_rng(seed)
@@ -192,7 +218,9 @@ class Scenario:
     codec: bool = True
     phone_aec: bool = False         # the phone's own echo canceller already removed most bleed
     headphones: bool = False        # no bleed at all
-    voice_variant: str = "en-us+m3"
+    voice_variant: str = "en-us+m3"  # "real" uses the recorded JFK voice
+    overdub_db: float | None = None  # an earlier vocal also plays from the speaker, dB re new voice
+    noise_db: float | None = None    # room noise re the voice (active parts); None = mic noise only
     nominal_error: float = .06      # UI estimate error, seconds
     start: float = 6.0              # beat position when recording starts, seconds
     seed: int = 1
@@ -206,6 +234,8 @@ class Take:
     beat: np.ndarray                # the beat file (stereo)
     truth: float                    # correct beat position at take sample 0, seconds
     nominal: float                  # what the UI would estimate
+    played: list                    # (samples, timeline offset) for everything that played
+    noise: np.ndarray | None = None # added room noise alone
 
 
 def _active_rms(signal: np.ndarray) -> float:
@@ -219,11 +249,16 @@ def _active_rms(signal: np.ndarray) -> float:
 def make_take(s: Scenario, seconds: float = 24.0) -> Take:
     rng = np.random.default_rng(s.seed)
     music = beat()
-    vocal = voice(seconds, s.voice_variant).astype(np.float64)
+    vocal = (real_voice(seconds) if s.voice_variant == "real" else voice(seconds, s.voice_variant)).astype(np.float64)
     vocal *= 10 ** (-24 / 20) / _active_rms(vocal)                     # raw phone level, quiet
     n = len(vocal)
     direct = (.0006, .0004)                                             # bottom and top speaker
     bleed = np.zeros(n)
+    played = [(music, 0.0)]
+    old_offset = s.start - 3.0                                          # earlier take starts 3 s before
+    old = voice(seconds + 6, "en-us+f3" if s.voice_variant != "en-us+f3" else "en-us+m3").astype(np.float64)
+    if s.overdub_db is not None:
+        played.append((old.astype(np.float32)[:, None], old_offset))
     if not s.headphones:
         delay = int(round((s.latency) * RATE))
         segment = np.zeros((n, 2))
@@ -241,16 +276,33 @@ def make_take(s: Scenario, seconds: float = 24.0) -> Take:
                 path = path * (1 - fade) + moved * fade
             bleed += path
         bleed *= _active_rms(vocal) * 10 ** (s.beat_db / 20) / max(_active_rms(bleed), 1e-12)
+        if s.overdub_db is not None:
+            heard = np.zeros(n)
+            begin = first - int(old_offset * RATE)
+            lo, hi = max(0, begin), min(len(old), begin + n)
+            heard[lo - begin:hi - begin] = old[lo:hi]
+            ghost = _convolve(_speaker(heard, s.distortion), room_response(s.rt60, direct[0], s.seed * 10 + 7))
+            bleed += ghost * _active_rms(vocal) * 10 ** (s.overdub_db / 20) / max(_active_rms(ghost), 1e-12)
         if s.phone_aec:
             residual = np.tanh(3 * bleed / np.abs(bleed).max()) * np.abs(bleed).max() / 3
             bleed = residual * 10 ** (-22 / 20)
     noise = rng.standard_normal(n) * 10 ** (-66 / 20)
+    room = None
+    if s.noise_db is not None:
+        # Steady room noise: pink-ish hiss plus a 60 Hz hum and its harmonics.
+        hiss = _fft_filter(rng.standard_normal(n), lambda f: 1 / np.sqrt(np.maximum(f, 20) / 20))
+        t = np.arange(n) / RATE
+        hum = sum(np.sin(2 * np.pi * 60 * k * t) / k for k in (1, 2, 3))
+        room = hiss / np.std(hiss) + .3 * hum / np.std(hum)
+        room *= _active_rms(vocal) * 10 ** (s.noise_db / 20) / np.std(room)
+        noise = noise + room
     mic = vocal + bleed + noise
     if s.codec:
         mic = aac_roundtrip(mic)
     truth = s.start - s.latency - direct[0]
     return Take(mic=np.asarray(mic, np.float32), vocal=vocal.astype(np.float32), bleed=bleed.astype(np.float32),
-                beat=music, truth=truth, nominal=truth + s.nominal_error)
+                beat=music, truth=truth, nominal=truth + s.nominal_error, played=played,
+                noise=None if room is None else room.astype(np.float32))
 
 
 SCENARIOS = [
@@ -265,4 +317,13 @@ SCENARIOS = [
     Scenario("female voice", voice_variant="en-us+f3"),
     Scenario("phone echo canceller already on", phone_aec=True),
     Scenario("headphones: no bleed", headphones=True),
+]
+
+REAL_SCENARIOS = [
+    Scenario("real voice: beat 6 dB over voice", voice_variant="real"),
+    Scenario("real voice: loud beat 12 dB over voice", voice_variant="real", beat_db=12),
+    Scenario("real voice: speaker distortion", voice_variant="real", distortion=.6, beat_db=9),
+    Scenario("real voice: overdub, earlier vocal leaks too", voice_variant="real", overdub_db=0),
+    Scenario("real voice: noisy room (noise 30 dB under voice)", voice_variant="real", noise_db=-30, beat_db=0),
+    Scenario("real voice: headphones, quiet room", voice_variant="real", headphones=True),
 ]

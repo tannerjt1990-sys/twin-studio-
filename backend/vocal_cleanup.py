@@ -33,7 +33,7 @@ VOCAL_TARGET_LUFS = -16.0
 BEAT_TARGET_LUFS = -20.0
 PEAK_CEILING_DB = -1.0
 MAX_VOCAL_GAIN_DB = 30.0
-PROCESSING_VERSION = 1
+PROCESSING_VERSION = 2
 
 # Alignment and echo-path settings.
 SEARCH_SECONDS = 0.45
@@ -383,6 +383,7 @@ class BleedReport:
     delay_ms: float | None = None
     confidence: float = 0.0
     beat_position: float | None = None
+    references: int = 0
 
 
 @dataclass
@@ -393,6 +394,8 @@ class TakeReport:
     clipped_ratio: float = 0.0
     gain_db: float = 0.0
     limiter_db: float = 0.0
+    noise_floor_db: float | None = None
+    noise_reduction_db: float = 0.0
     bleed: BleedReport = field(default_factory=BleedReport)
 
     def as_dict(self) -> dict:
@@ -404,16 +407,45 @@ class TakeReport:
         return data
 
 
-def remove_bleed(take: np.ndarray, beat: np.ndarray, nominal: float) -> tuple[np.ndarray, BleedReport]:
-    """Remove the known beat from a mono take. Returns the cleaned take and a report."""
+Played = tuple[np.ndarray, float]   # (samples, timeline offset in seconds); samples are (frames, channels)
+
+
+def _timeline(played: list[Played]) -> np.ndarray:
+    """Everything that played, summed to mono on the studio timeline (time 0 = sample 0)."""
+    end = max(int(round(max(offset, 0) * RATE)) + len(samples) for samples, offset in played)
+    mix = np.zeros(end, np.float32)
+    for samples, offset in played:
+        first = int(round(offset * RATE))
+        mono = samples.mean(axis=1)
+        lo, hi = max(0, first), min(end, first + len(mono))
+        if hi > lo:
+            mix[lo:hi] += mono[lo - first:hi - first]
+    return mix
+
+
+def remove_bleed(take: np.ndarray, played: np.ndarray | list[Played],
+                 nominal: float) -> tuple[np.ndarray, BleedReport]:
+    """Remove everything that played from the loudspeaker from a mono take.
+
+    `played` is the beat as a (frames, channels) array at timeline offset 0, or a list of
+    (samples, timeline offset) for every clip that was monitored: the beat and, when overdubbing,
+    other vocal takes. Each monitored channel becomes its own reference for the echo-path
+    estimate, so earlier vocals are removed along with the beat instead of leaving a ghost."""
+    if isinstance(played, np.ndarray):
+        played = [(played, 0.0)]
+    played = [(samples, offset) for samples, offset in played if len(samples)]
     report = BleedReport(searched=True)
-    position, confidence = find_beat(take, beat.mean(axis=1), nominal)
+    if not played:
+        return take, report
+    position, confidence = find_beat(take, _timeline(played), nominal)
     report.confidence = confidence
     if confidence < MIN_CONFIDENCE:
         return take, report
     # The reference runs PRE_SAMPLES ahead of the take, so the direct path lands inside the filter.
     start = int(round(position * RATE)) + PRE_SAMPLES
-    reference = _aligned_reference(beat, start, len(take))
+    reference = np.concatenate(
+        [_aligned_reference(samples, start - int(round(offset * RATE)), len(take)) for samples, offset in played],
+        axis=1)
     path = EchoPath(take, reference)
     echo, _ = path.predict()
     # PHAT alignment locks onto the direct sound, which is what the artist heard, to a fraction
@@ -421,6 +453,7 @@ def remove_bleed(take: np.ndarray, beat: np.ndarray, nominal: float) -> tuple[np
     report.beat_position = position
     report.delay_ms = (position - nominal) * 1000
     report.detected = True
+    report.references = reference.shape[1]
     linear = take - echo
     block = RATE // 10
     usable = len(take) // block * block
@@ -441,6 +474,59 @@ def remove_bleed(take: np.ndarray, beat: np.ndarray, nominal: float) -> tuple[np
     return (cleaned if report.removed else take), report
 
 
+# ---------------------------------------------------------------- stationary noise reduction
+
+NOISE_TRIGGER_DB = -20.0          # act only on clearly noisy takes (floor within 20 dB of speech)
+NOISE_MAX_REDUCTION_DB = 10.0
+
+
+def reduce_noise(take: np.ndarray) -> tuple[np.ndarray, float, float]:
+    """Gentle reduction of steady background noise (hiss, hum, fan, room tone).
+
+    The noise spectrum is the 10th-percentile frame power per frequency bin, which follows the
+    floor between words. Speech-to-noise is measured first, and nothing is done when the floor is
+    already low. Gain never drops more than 10 dB and rises quickly at word onsets.
+    Returns (audio, noise floor in dB relative to speech, applied maximum reduction in dB)."""
+    size, hop = STFT_SIZE, STFT_HOP
+    if len(take) < size * 8:
+        return take, -120.0, 0.0
+    window = np.sqrt(np.hanning(size + 1)[:-1])
+    pad = size
+    x = np.pad(take.astype(np.float64), (pad, pad + size))
+    frames = (len(take) + pad) // hop + 1
+    offsets = np.arange(size)[None]
+    rows = np.arange(frames)
+    power = np.empty((frames, size // 2 + 1))
+    for first in range(0, frames, 2048):
+        chunk = rows[first:first + 2048]
+        power[chunk] = np.abs(np.fft.rfft(x[chunk[:, None] * hop + offsets] * window, axis=1)) ** 2
+    # The 10th percentile of a noise bin's power is -ln(0.9) = 0.105 of its mean (exponential
+    # distribution), so it is scaled back up to the mean.
+    noise = np.percentile(power, 10, axis=0) / .1054
+    level = power.sum(axis=1)
+    speech = level[level > np.percentile(level, 70)].mean()
+    floor_db = float(10 * np.log10(max(noise.sum(), 1e-20) / max(speech, 1e-20)))
+    if floor_db < NOISE_TRIGGER_DB:
+        return take, floor_db, 0.0
+    floor = 10 ** (-NOISE_MAX_REDUCTION_DB / 20)
+    out = np.zeros(len(x))
+    smooth = np.ones(len(noise))
+    for first in range(0, frames, 512):
+        chunk = rows[first:first + 512]
+        spectrum = np.fft.rfft(x[chunk[:, None] * hop + offsets] * window, axis=1)
+        gains = np.empty(spectrum.shape)
+        for row in range(len(chunk)):
+            raw = np.clip(1 - 1.5 * noise / (power[chunk[row]] + 1e-20), floor, 1)
+            rate = np.where(raw > smooth, .2, .7)
+            smooth = rate * smooth + (1 - rate) * raw
+            gains[row] = smooth
+        gains[:, 1:-1] = (gains[:, :-2] + gains[:, 1:-1] + gains[:, 2:]) / 3
+        frames_out = np.fft.irfft(spectrum * gains, size, axis=1) * window
+        np.add.at(out, (chunk[:, None] * hop + offsets).ravel(), frames_out.ravel())
+    norm = np.sum(window ** 2) / hop
+    return (out[pad:pad + len(take)] / norm).astype(np.float32), floor_db, NOISE_MAX_REDUCTION_DB
+
+
 def level_match(take: np.ndarray, target: float = VOCAL_TARGET_LUFS) -> tuple[np.ndarray, float, float]:
     """Bring a mono take to the vocal loudness target. Returns (audio, gain dB, limiter dB)."""
     loudness = integrated_loudness(np.stack([take, take], axis=1))
@@ -451,10 +537,14 @@ def level_match(take: np.ndarray, target: float = VOCAL_TARGET_LUFS) -> tuple[np
     return out, gain_db, reduction
 
 
-def process_take(source: Path, folder: Path, beat: Path | None, nominal: float) -> dict:
-    """Write level.wav (and clean.wav when bleed is removed) next to the raw take.
+def process_take(source: Path, folder: Path, beat: Path | None, nominal: float,
+                 monitored: list[tuple[Path, float]] | None = None) -> dict:
+    """Write level.wav, and clean.wav when the take was cleaned, next to the raw take.
 
-    Returns metadata for the project state: file names, measurements and measured sync."""
+    `beat` is the instrumental that played. `monitored` lists any other clips that played from
+    the loudspeaker during the take, as (file, timeline offset in seconds).
+    level.wav is the raw take at the vocal level. clean.wav has played audio removed and steady
+    background noise reduced. Returns file names and measurements for the project state."""
     # Average the channels here: FFmpeg's stereo-to-mono downmix adds 3 dB to identical channels.
     take = read_audio(source, 2).mean(axis=1)
     report = TakeReport(raw_lufs=integrated_loudness(np.stack([take, take], axis=1)),
@@ -463,13 +553,21 @@ def process_take(source: Path, folder: Path, beat: Path | None, nominal: float) 
     level, report.gain_db, report.limiter_db = level_match(take)
     write_wav(folder / "level.wav", level)
     files = {"level": "level.wav", "clean": None}
-    if beat is not None and len(take) >= RATE:
-        cleaned, report.bleed = remove_bleed(take, read_audio(beat, 2), nominal)
-        if report.bleed.removed:
-            # Loudness is measured again after the beat is gone, so the cleaned take hits the target too.
-            clean, report.gain_db, report.limiter_db = level_match(cleaned)
-            write_wav(folder / "clean.wav", clean)
-            files["clean"] = "clean.wav"
+    cleaned = take
+    played = ([(read_audio(beat, 2), 0.0)] if beat is not None else []) + \
+        [(read_audio(path, 1), offset) for path, offset in (monitored or [])]
+    if played and len(take) >= RATE:
+        cleaned, report.bleed = remove_bleed(take, played, nominal)
+    # Steady-noise reduction only for takes without bleed removal: on cleaned takes the residual
+    # stage already handles what is left, and extra reduction dulls the voice (TEST_RESULTS.md).
+    denoised = cleaned
+    if not report.bleed.removed:
+        denoised, report.noise_floor_db, report.noise_reduction_db = reduce_noise(cleaned)
+    if report.bleed.removed or report.noise_reduction_db:
+        # Loudness is measured again after cleanup, so the cleaned take hits the target too.
+        clean, report.gain_db, report.limiter_db = level_match(denoised)
+        write_wav(folder / "clean.wav", clean)
+        files["clean"] = "clean.wav"
     return {"files": files, "report": report.as_dict()}
 
 

@@ -294,7 +294,8 @@ def add_track(request: Request, project: UUID, body: TrackInput):
 def source(request: Request, project: UUID, kind: str, file: UploadFile,
            offset: float = Form(default=0, ge=-2, le=600),
            monitor: Literal["speaker", "headphones", "none", "unknown"] = Form(default="unknown"),
-           beat_position: float | None = Form(default=None, ge=0, le=600)):
+           beat_position: float | None = Form(default=None, ge=0, le=600),
+           monitor_tracks: str = Form(default="", max_length=2000)):
     with lock_for(project), render_slots:
         state, directory = load(request, project)
         if kind not in {"lead", "instrumental", "reference"} and not any(
@@ -326,11 +327,15 @@ def source(request: Request, project: UUID, kind: str, file: UploadFile,
                 metadata.update(vocal_cleanup.beat_levels(wav))
             elif kind != "reference":
                 beat = state["sources"].get("instrumental")
-                listen = beat is not None and monitor in ("speaker", "unknown")
+                speaker = monitor in ("speaker", "unknown")
+                # Other vocal clips that played from the loudspeaker during the take (overdubs).
+                others = [state["sources"][track] for track in dict.fromkeys(monitor_tracks.split(","))
+                          if track and track not in {kind, "instrumental", "reference"} and track in state["sources"]]
                 estimate = offset
                 result = vocal_cleanup.process_take(
-                    wav, folder, stored_media(directory, beat["url"]) if listen else None,
-                    beat_position if beat_position is not None else estimate)
+                    wav, folder, stored_media(directory, beat["url"]) if speaker and beat else None,
+                    beat_position if beat_position is not None else estimate,
+                    [(stored_media(directory, clip["url"]), clip.get("offset", 0)) for clip in others] if speaker else None)
                 metadata.update(vocal_take_metadata(result, folder, f"/api/projects/{project}/media/{uid}",
                                                     metadata, estimate))
             # end audio-engine hook
