@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -214,7 +215,7 @@ def load(request: Request, project: UUID):
 
 def save(project: UUID, state: dict):
     with connect() as db:
-        db.execute("UPDATE projects SET state=? WHERE id=?", (json.dumps(state), str(project)))
+        db.execute("UPDATE projects SET state=? WHERE id=?", (json.dumps(state, allow_nan=False), str(project)))
     return state
 
 
@@ -412,6 +413,14 @@ def nudge_clip(request: Request, project: UUID, kind: str, body: ClipNudge):
 def vocal_take_metadata(result: dict, folder: Path, prefix: str, metadata: dict, estimate: float) -> dict:
     """Project-state fields for a processed vocal take (ENGINE_CONTRACT.md section 2)."""
     report, files = result["report"], result["files"]
+    # A flat recording can leave the engine without any above-threshold frames.
+    # Treat a missing noise estimate as unmeasured, never persist NaN in a project.
+    floor = report.get("noise_floor_db")
+    if floor is not None and not math.isfinite(floor):
+        report["noise_floor_db"] = None
+        report["noise_reduction_db"] = 0
+        if not report["bleed"]["removed"]:
+            files["clean"] = None
     chosen = files["clean"] or files["level"]
     played = info(folder / chosen, prefix)
     fields = {**played, "raw_url": f"{prefix}/source.wav", "level_url": f"{prefix}/level.wav",

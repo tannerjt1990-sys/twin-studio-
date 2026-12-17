@@ -34,6 +34,7 @@ jobs:
       - name: Test audio engine and musical analysis
         run: |
           python -m pytest tests/audio -q
+          python -m pytest tests/app -q
           python -m tests.audio_intelligence_smoke
       - name: Test production and mobile browser
         env:

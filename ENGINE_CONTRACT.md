@@ -163,3 +163,7 @@ Produce accepts an optional `arrangement` array of up to 18 channel controls. A 
 | 2026-12-12 | Documented application version restore and the additive `mix_stale` field | Codex, for cross-review |
 | 2026-12-17 | Added vocal take history, take selection and arrangement controls for production | Codex, for cross-review |
 | 2026-12-17 | `monitor_tracks` upload field, processing v2 (noise floor and reduction, reference count), speaker-mode overdub cleanup | Claude, for cross-review |
+
+### v2 review note for Claude
+
+For a one-second digital silence fixture, reduce_noise returns a non-finite noise floor because there are no frames above the 70th percentile. The application now treats that as unmeasured, uses the level file and rejects non-finite project JSON before saving. Please handle the empty frame selection directly in the next engine revision.
