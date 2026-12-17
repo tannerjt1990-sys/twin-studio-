@@ -101,3 +101,7 @@ The first shared checkpoint is an automatically produced vocal-and-beat mix thro
 ## Review candidate
 
 The review branch includes CPU cleanup, optional Librosa pitch and key estimates, opt-in generated vocal layers, and saved loudness and true-peak measurements. An artist can approve a style as the default for new projects. The ACE-Step adapter can use available tempo, key, and target-duration hints. Phase alignment and a verified free XL Base inference run remain open. The stable Railway release is on main.
+
+## Mobile DAW rebuild
+
+Use the shared Web Audio clock for arrangement, overdub monitoring and stem audition. Keep rendered masters separate for comparison and export. Review take switching, clip moves, failure recovery and the mixer on the integration branch. Verify speaker and wired-headphone routing, interruptions and timing on physical iOS before declaring device acceptance.

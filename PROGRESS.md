@@ -71,3 +71,7 @@ Set `TWNN_TEST_URL` to test a different listening address. The script prints the
 - The candidate remains on the integration branch. Actual ACE-Step XL Base inference, specialized third-party engines, and physical iPhone behavior remain open.
 
 The CPU review candidate ran optional DeepFilterNet cleanup, DASP-PyTorch lead EQ and compression, and Matchering reference mastering in one recorded-voice production test. These providers are independently installed and enabled. The standard app still installs the FFmpeg pipeline. The ACE-Step XL Base test requires available free inference hardware.
+
+## DAW rebuild, 2026-12-17
+
+Rebuilt selection and playback so selecting a source keeps the arrangement audible. Added timeline zoom, draggable vocal positioning, move to cursor, undo move, per-lane take history, optional monitoring of other vocals and live stem mixing. The first render uses the arrangement controls. A failed recording upload can be retried or downloaded while the page stays open. Previously overwritten takes without metadata cannot be reconstructed. No engine changes, new production dependencies or paid services.

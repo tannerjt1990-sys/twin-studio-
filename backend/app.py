@@ -150,6 +150,7 @@ GeneratedLayer = Literal["highs", "lows", "doubles", "harmonies", "adlibs"]
 class ProduceInput(BaseModel):
     style: Style = "Clean"
     instruction: str = Field(default="", max_length=800)
+    arrangement: list[Channel] = Field(default_factory=list, max_length=18)
     generated_layers: set[GeneratedLayer] = Field(default_factory=set, max_length=5)
     layer_source: str | None = Field(default=None, max_length=40)
 
@@ -333,6 +334,12 @@ def source(request: Request, project: UUID, kind: str, file: UploadFile,
                 metadata.update(vocal_take_metadata(result, folder, f"/api/projects/{project}/media/{uid}",
                                                     metadata, estimate))
             # end audio-engine hook
+            if kind not in {"instrumental", "reference"}:
+                previous = state["sources"].get(kind)
+                takes = state.setdefault("takes", {}).setdefault(kind, [])
+                if previous:
+                    remember_take(takes, previous)
+                takes.append(metadata)
             state["sources"][kind] = metadata
             if kind != "reference":
                 state["mix_stale"] = bool(state["active"])
@@ -342,6 +349,41 @@ def source(request: Request, project: UUID, kind: str, file: UploadFile,
             discard_folder(folder)
             raise
 
+
+
+def remember_take(takes: list, source: dict):
+    for index, take in enumerate(takes):
+        if take["url"] == source["url"]:
+            takes[index] = source
+            return
+    takes.append(source)
+
+
+class TakeEdit(BaseModel):
+    current_url: str
+    take_url: str
+    offset: float | None = Field(default=None, ge=-2, le=600)
+
+
+@app.patch("/api/projects/{project}/source/{kind}/take")
+def edit_take(request: Request, project: UUID, kind: str, body: TakeEdit):
+    with lock_for(project):
+        state, _ = load(request, project)
+        current = state["sources"].get(kind)
+        if kind in {"instrumental", "reference"} or not current:
+            raise HTTPException(404, "Vocal clip not found.")
+        if current["url"] != body.current_url:
+            raise HTTPException(409, "The active take changed. Reopen the project.")
+        takes = state.setdefault("takes", {}).setdefault(kind, [])
+        remember_take(takes, current)
+        selected = next((take for take in takes if take["url"] == body.take_url), None)
+        if not selected:
+            raise HTTPException(404, "Take not found.")
+        if body.offset is not None:
+            selected["offset"] = round(max(.01 - selected["duration"], body.offset), 3)
+        state["sources"][kind] = selected
+        state["mix_stale"] = bool(state["active"] and state["sources"] != state["active"]["sources"])
+        return save(project, state)
 
 
 class ClipNudge(BaseModel):
@@ -357,7 +399,8 @@ def nudge_clip(request: Request, project: UUID, kind: str, body: ClipNudge):
             raise HTTPException(404, "Vocal clip not found.")
         offset = track.get("offset", 0) + body.delta_ms / 1000
         track["offset"] = round(min(600, max(-2, .01 - track["duration"], offset)), 3)
-        state["mix_stale"] = bool(state["active"])
+        remember_take(state.setdefault("takes", {}).setdefault(kind, []), track)
+        state["mix_stale"] = bool(state["active"] and state["sources"] != state["active"]["sources"])
         return save(project, state)
 
 
@@ -450,6 +493,10 @@ def produce(request: Request, project: UUID, body: ProduceInput):
     with lock_for(project), render_slots:
         state, directory = load(request, project)
         sources = state["sources"]
+        if body.arrangement:
+            requested = {control.track for control in body.arrangement}
+            if requested != set(sources) - {"reference"} or len(requested) != len(body.arrangement):
+                raise HTTPException(409, "The arrangement changed. Reload the project before producing.")
         vocal_ids = ["lead", *(lane["id"] for lane in state.get("lanes", []))]
         vocal_ids = [track for track in vocal_ids if track in sources]
         if not vocal_ids:
@@ -502,6 +549,15 @@ def produce(request: Request, project: UUID, body: ProduceInput):
                 tracks["instrumental"] = info(output, prefix)
             channels = [Channel(track=track, gain=default_gain(track, sources, folder / f"{track}.wav"))
                         for track in tracks]
+            # Apply the artist's fader changes relative to the level-matched source.
+            controls = {c.track: c for c in body.arrangement}
+            for channel in channels:
+                control = controls.get(channel.track)
+                if control:
+                    base = default_gain(channel.track, sources)
+                    channel.gain = min(2., channel.gain * control.gain / base) if base else control.gain
+                    channel.mute = control.mute
+                    channel.solo = control.solo
             state.update(tracks=tracks, style=body.style)
             result = render_mix(request, directory, project, state, channels, folder)
             version = dict(id=folder.name, style=body.style, plan=plan.model_dump(),

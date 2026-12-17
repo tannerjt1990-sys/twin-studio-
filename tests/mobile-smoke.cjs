@@ -174,6 +174,27 @@ async function run(type, settings, record) {
     const p = await loadProject()
     const verse = p.lanes[0].id
     const previousOffset = p.sources[verse].offset || 0
+    if (!record) {
+      const handle = await page.getByRole('button',{name:'Drag vocal to move'}).boundingBox()
+      const moved = page.waitForResponse(res=>res.url().endsWith('/take') && res.status()===200)
+      await page.mouse.move(handle.x+10,handle.y+10)
+      await page.mouse.down()
+      await page.mouse.move(handle.x+52,handle.y+10,{steps:5})
+      await page.mouse.up()
+      const newOffset = (await (await moved).json()).sources[verse].offset
+      assert.ok(newOffset>1)
+      const undone = page.waitForResponse(res=>res.url().endsWith('/take') && res.status()===200)
+      await page.getByRole('button',{name:'Undo move'}).click()
+      assert.equal((await (await undone).json()).sources[verse].offset,previousOffset)
+    }
+    if (record) {
+      assert.equal(p.takes[verse].length,3)
+      for (const take of [p.takes[verse][0],p.takes[verse][2]]) {
+        const changed = page.waitForResponse(res=>res.url().endsWith('/take') && res.status()===200)
+        await page.getByLabel('Active take').selectOption(take.url)
+        assert.equal((await (await changed).json()).sources[verse].url,take.url)
+      }
+    }
     for (const [label,url] of [['Raw',p.sources[verse].raw_url],['Cleaned',p.sources[verse].url]]) {
       await page.getByRole('button',{name:label,exact:true}).click()
       assert.equal(await page.locator('audio').getAttribute('src'),url)
@@ -195,6 +216,26 @@ async function run(type, settings, record) {
     await page.getByRole('button',{name:'Upload',exact:true}).waitFor()
     await upload()
     await page.getByRole('button',{name:'Select Hook clip',exact:true}).waitFor()
+    if (record) {
+      await page.getByLabel('Hear other vocals while recording').check()
+      await page.getByRole('button',{name:'Return to start'}).click()
+      const firstSource = await page.evaluate(()=>window.mixSources.length)
+      await page.getByRole('button',{name:'Record',exact:true}).click()
+      await page.waitForFunction(start=>window.mixSources.length===start+2,firstSource)
+      const monitored = await page.evaluate(start=>window.mixSources.slice(start),firstSource)
+      assert.ok(Math.abs(monitored[1].when-monitored[0].when-Math.max(previousOffset,0))<.002)
+      await page.waitForTimeout(1200)
+      await page.route('**/source/vocal-*',route=>route.fulfill({status:503,json:{detail:'Test interrupted save'}}),{times:1})
+      await page.getByRole('button',{name:'Stop recording'}).click()
+      await page.getByRole('button',{name:'Download take'}).waitFor()
+      await page.getByRole('button',{name:'Dismiss error'}).click()
+      await page.getByRole('button',{name:'Retry save'}).click()
+      await page.getByLabel('Active take').waitFor()
+      const hook = (await loadProject()).lanes[1].id
+      await page.getByLabel('Active take').selectOption((await loadProject()).takes[hook][0].url)
+      await page.getByRole('button',{name:'Move to cursor'}).click()
+      await page.waitForFunction(()=>document.querySelector('[aria-label="Clip start offset"]').textContent==='0 ms')
+    }
     await page.getByRole('button',{name:'Mute Hook'}).click()
     await scrubber.focus()
     await page.keyboard.press('Home')
@@ -202,6 +243,8 @@ async function run(type, settings, record) {
     await page.getByRole('button',{name:'Play',exact:true}).click()
     await page.waitForFunction(count=>window.mixSources.length===count+3, previouslyStarted)
     const started = await page.evaluate(count=>window.mixSources.slice(count),previouslyStarted)
+    await page.getByRole('button',{name:'Select Verse 1 clip'}).click()
+    assert.ok(await page.getByRole('button',{name:'Pause',exact:true}).isVisible())
     const previewSources = (await loadProject()).sources
     assert.ok(Math.abs(started[0].gain-(record ? Math.floor(previewSources.instrumental.suggested_gain * 50) / 100 : previewSources.instrumental.suggested_gain))<.001)
     assert.equal(started[1].gain,previewSources[verse].suggested_gain)
@@ -245,6 +288,17 @@ async function run(type, settings, record) {
     await produce.click()
     await page.getByText('Clean mix · v1').waitFor({timeout:45000})
     assert.equal(await page.locator('.clip svg').count(),generated ? 5 : 3)
+    const rendered = await loadProject()
+    assert.equal(rendered.active.channels.find(channel=>channel.track===rendered.lanes[1].id).gain,0)
+    await page.getByRole('button',{name:'Mixer',exact:true}).click()
+    await page.getByRole('button',{name:'Return to start'}).click()
+    const mixerStart = await page.evaluate(()=>window.mixSources.length)
+    await page.getByRole('button',{name:'Play',exact:true}).click()
+    await page.waitForFunction(count=>window.mixSources.length===count,mixerStart+rendered.active.channels.length)
+    await page.getByRole('button',{name:'Mute Verse 1'}).click()
+    await page.waitForFunction(start=>window.mixSources[start+1].liveGain<.001,mixerStart)
+    await page.getByRole('button',{name:'Mute Verse 1'}).click()
+    await page.getByRole('button',{name:'Produced',exact:true}).click()
     if (generated) {
       await page.getByRole('button',{name:'Use this style in new projects'}).click()
       await page.getByText('Clean is your default style.',{exact:true}).waitFor()

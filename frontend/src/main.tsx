@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, AudioLines, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, Download, FileAudio, FolderOpen, Guitar, Headphones, Layers3, Mic, Music2, Pause, Play, Plus, Radio, RotateCcw, SlidersHorizontal, Sparkles, Square, Upload, Volume2, WandSparkles, Waves, X } from 'lucide-react'
 import './style.css'
-import { StudioAudio } from './studio-audio'
+import { StudioAudio, monitorPlan } from './studio-audio'
 import { captureConstraints, defaultRecordingMode, type RecordingMode } from './capture-profile'
 
 type BrowserAudioSession = EventTarget & {type: string; state: string}
@@ -40,7 +40,7 @@ type Style = typeof styles[number][0]
 type Media = {url: string; peaks: number[]; duration: number; offset?: number; name?: string; raw_url?: string; suggested_gain?: number; sync?: {method: string; correction_ms: number | null}}
 type Channel = {track: string; gain: number; mute: boolean; solo: boolean}
 type Version = {id: string; style: Style; master: Media; mp3: string; channels: Channel[]; instruction: string; quality?: Quality; generated_layers?: GeneratedLayer[]; layer_source?: string}
-type Project = {id: string; title: string; style: Style; lanes?: TrackLane[]; sources: Record<string, Media>; tracks: Record<string, Media>; active: Version | null; versions: Version[]; mix_stale?: boolean}
+type Project = {id: string; title: string; style: Style; lanes?: TrackLane[]; sources: Record<string, Media>; tracks: Record<string, Media>; active: Version | null; versions: Version[]; mix_stale?: boolean; takes?: Record<string,Media[]>}
 const jobStageLabels: Record<string, string> = {
   queued: 'Waiting for an audio worker…',
   analyzing: 'Analyzing vocals…',
@@ -78,11 +78,11 @@ async function api<T>(path: string, method = 'GET', body?: object | FormData): P
   return response.status === 204 ? undefined as T : response.json()
 }
 
-function Wave({peaks, color}: {peaks: number[]; color: string}) {
+const Wave = React.memo(function Wave({peaks, color}: {peaks: number[]; color: string}) {
   return <svg viewBox={`0 0 ${peaks.length * 3} 50`} preserveAspectRatio="none" aria-hidden="true">
     {peaks.map((peak, i) => <rect key={i} fill={color} x={i * 3} y={25 - Math.max(1, peak*24)} width="1.8" height={Math.max(2, peak*48)} rx=".7"/>)}
   </svg>
-}
+})
 
 function App() {
   const [projects, setProjects] = useState<Project[]>([])
@@ -91,7 +91,7 @@ function App() {
   const [style, setStyle] = useState<Style>('Clean')
   const [channels, setChannels] = useState(() => starterChannels())
   const [selected, setSelected] = useState('instrumental')
-  const [mode, setMode] = useState<'Original'|'Produced'|'Track'>('Original')
+  const [mode, setMode] = useState<'Original'|'Produced'|'Track'|'Mixer'>('Original')
   const [available, setAvailable] = useState(false)
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState('')
@@ -116,6 +116,12 @@ function App() {
   const [position, setPosition] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
+  const [overdub, setOverdub] = useState(false)
+  const [retry, setRetry] = useState<{blob:Blob; name:string; project:string; save:()=>void} | null>(null)
+  const [lastMove, setLastMove] = useState<{url:string; offset:number} | null>(null)
+  const [dragStart, setDragStart] = useState<number | null>(null)
+  const dragOrigin = useRef({x:0, seconds:0, scale:0})
+  const timelineScroll = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState(1)
   const [rename, setRename] = useState(false)
   const [name, setName] = useState('')
@@ -149,11 +155,17 @@ function App() {
     const source = project?.sources[track]
     return source ? [{track, ...source}] : []
   })
-  const arrangementEnd = Math.max(0, ...arrangement.map(clip => clip.duration + (clip.offset || 0)))
+  const mixerMode = mode === 'Mixer'
+  const multitrack = mode === 'Original' || mixerMode
+  const playbackClips = mixerMode
+    ? Object.entries(project?.tracks ?? {}).map(([track, source]) => ({track, ...source}))
+    : arrangement
+  const takes = project?.takes?.[selected] ?? []
+  const arrangementEnd = Math.max(0, ...playbackClips.map(clip => clip.duration + (clip.offset || 0)))
   const selectedSource = project?.sources[selected]
   const selectedAudio = selectedSource || media[selected]
   const current = mode === 'Produced' ? active?.master : mode === 'Track' && selectedAudio ? {...selectedAudio, url:(rawTrack === selected && selectedAudio.raw_url) || selectedAudio.url} : undefined
-  const canPlay = mode === 'Original' ? arrangement.length > 0 : !!current
+  const canPlay = multitrack ? playbackClips.length > 0 : !!current
   function arrangementChannels(mixer: Channel[]) {
     return mixer.flatMap(channel => {
       const source = project?.sources[channel.track]
@@ -163,7 +175,7 @@ function App() {
       return [{...channel, gain:useSource ? source.suggested_gain ?? channel.gain : channel.gain}]
     })
   }
-  previewChannels.current = arrangementChannels(channels)
+  previewChannels.current = mixerMode ? channels : arrangementChannels(channels)
   const selectedGain = (mode === 'Produced' ? undefined : previewChannels.current.find(c => c.track === selected)?.gain)
     ?? channels.find(c => c.track === selected)?.gain ?? 1
   const total = Math.max(0, ...tracks.map(([id]) => (media[id]?.offset || 0) + (media[id]?.duration || 0)), active?.master.duration || 0)
@@ -182,6 +194,13 @@ function App() {
     setStartingPreview(false)
   }
 
+  function chooseLane(id: string) {
+    setSelected(id)
+    setRawTrack(null)
+    if (!mixerMode && !project?.sources[id] && project?.tracks[id]) selectMode('Track')
+    else if (!multitrack) selectMode('Original')
+  }
+
   function selectMode(next: typeof mode) {
     stopPlayback()
     setMode(next)
@@ -193,8 +212,12 @@ function App() {
     setRawTrack(null)
     setProjects(all => all.some(p => p.id === next.id) ? all.map(p => p.id === next.id ? next : p) : [next, ...all])
     setStyle(next.style)
-    setDirty(false)
+    if (!keepVocalLevels || next.mix_stale) setDirty(false)
     if (!keepVocalLevels) previewGainEdits.current.clear()
+    if (project?.id !== next.id) {
+      studioAudio.current?.retain([])
+      setRecordingNotice('')
+    }
     if (newSource) previewGainEdits.current.delete(newSource)
     setChannels(previous => starterChannels(next).map(channel =>
       (keepVocalLevels ? (channel.track === newSource ? undefined : previous.find(c => c.track === channel.track)) :
@@ -202,6 +225,7 @@ function App() {
     setSelected(previous => arrangementTracks(next).some(track => track[0] === previous) ? previous : 'instrumental')
     if (project?.id !== next.id) {
       setPosition(0)
+      setLastMove(null)
       setGeneratedLayers(next.active?.generated_layers ?? [])
       setLayerSource(next.active?.layer_source ?? '')
     }
@@ -242,9 +266,9 @@ function App() {
 
   useEffect(() => {
     if (!recording) return
-    const start = Date.now()
+    const start = performance.now()
     const timer = window.setInterval(() => {
-      const seconds = (Date.now()-start)/1000
+      const seconds = (performance.now()-start)/1000
       setElapsed(seconds)
       const monitor = recordMonitor.current
       const audioTime = studioAudio.current?.context.currentTime
@@ -255,7 +279,7 @@ function App() {
     return () => clearInterval(timer)
   }, [recording])
   useEffect(() => {
-    if (mode !== 'Original' || !playing) return
+    if (!multitrack || !playing) return
     let frame: number
     function tick() {
       const activePreview = preview.current
@@ -272,6 +296,15 @@ function App() {
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
   }, [mode, playing, arrangementEnd])
+  useEffect(() => {
+    const view = timelineScroll.current
+    if (!view || zoom <= 1 || (!playing && !recording)) return
+    const x = view.scrollWidth * position / timelineDuration
+    if (x < view.scrollLeft || x > view.scrollLeft + view.clientWidth - 12) {
+      view.scrollLeft = Math.max(0, x - view.clientWidth * .2)
+    }
+  }, [playing, recording, position, timelineDuration, zoom])
+
   useEffect(() => () => {
     recordingStream.current?.getTracks().forEach(track => track.stop())
     studioAudio.current?.close()
@@ -318,10 +351,22 @@ function App() {
       const form = new FormData()
       form.append('file', blob, filename)
       form.append('offset', String(offset))
-      form.append('monitor', monitor)
+      form.append('monitor', beatPosition === undefined ? 'none' : monitor)
       if (beatPosition !== undefined) form.append('beat_position', String(beatPosition))
-      const next = await api<Project>(`/projects/${p.id}/source/${kind}`, 'POST', form)
-      sync(next, true, project?.sources[kind] ? undefined : kind)
+      let next: Project
+      try {
+        next = await api<Project>(`/projects/${p.id}/source/${kind}`, 'POST', form)
+      } catch (error) {
+        if (monitor !== 'none') {
+          setRetry({blob, name:filename, project:p.id, save:() => void upload(kind, blob, filename, offset, monitor, beatPosition, partial)})
+        }
+        throw error
+      }
+      if (monitor !== 'none') {
+        setRetry(null)
+        setPosition(recordingStart.current)
+      }
+      sync(next, true, kind)
       if (partial) setRecordingNotice('Recording interrupted. Partial take saved.')
       if (kind !== 'reference') {
         setMode('Original')
@@ -335,15 +380,19 @@ function App() {
       recorder.current.stop()
       return
     }
-    if (activeAction.current || !captureTrack) return
+    if (recorder.current || activeAction.current || !captureTrack || retry) return
     await task('Opening microphone…', async () => {
       if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
         throw new Error('Microphone recording requires HTTPS and a browser with MediaRecorder support.')
       }
       const startAt = Math.min(600, position)
-      if (beat && startAt >= beat.duration) throw new Error('Move the playhead earlier to record over the beat.')
       const session = audioSession()
       const listenMode = recordingMode
+      const backing = monitorPlan(arrangement, arrangementChannels(channels), captureTrack, beat?.suggested_gain, overdub)
+      if (beat && startAt >= beat.duration && backing.clips.some(clip => clip.track === 'instrumental')) {
+        throw new Error('Move the playhead earlier to record over the beat.')
+      }
+      const monitoringBeat = backing.clips.some(clip => clip.track === 'instrumental')
       setRecordingNotice('')
       let stream: MediaStream | undefined
       let disconnectInput = () => {}
@@ -365,8 +414,9 @@ function App() {
         const sound = getStudioAudio()
         const resumed = sound.resume()
         void resumed.catch(() => undefined)
-        const monitorReady = beat
-          ? Promise.all([resumed, sound.prepare([{track:'instrumental', url:beat.url}])])
+        sound.retain(arrangement.map(clip => clip.url))
+        const monitorReady = backing.clips.length
+          ? Promise.all([resumed, sound.prepare(backing.clips)])
           : null
         // A failed decode is handled below after microphone permission resolves.
         void monitorReady?.catch(() => undefined)
@@ -381,7 +431,7 @@ function App() {
         const pieces: Blob[] = []
         let savedOffset = startAt + latency / 1000
         device.ondataavailable = event => { if (event.data.size) pieces.push(event.data) }
-        let beatPosition = beat ? startAt : undefined
+        let beatPosition = monitoringBeat ? startAt : undefined
         let interrupted = false
         const interrupt = () => {
           interrupted = true
@@ -440,7 +490,7 @@ function App() {
           const outputDelay = (context.baseLatency || 0) + (context.outputLatency || 0)
           // Both timestamps use the context clock. Browser latency is an estimate of output only.
           const difference = context.currentTime - monitor.time
-          beatPosition = Math.min(600, startAt + Math.max(0, difference))
+          if (monitoringBeat) beatPosition = Math.min(600, startAt + Math.max(0, difference))
           savedOffset += difference - outputDelay
         }
         device.onstop = () => {
@@ -448,23 +498,21 @@ function App() {
           if (pieces.length) {
             const type = device.mimeType || pieces[0].type
             const offset = Math.min(600, Math.max(-2, savedOffset))
-            if (interrupted) setRecordingNotice('')
+            if (interrupted) setRecordingNotice('Saving interrupted take…')
             void upload(captureTrack, new Blob(pieces, {type}), type.includes('mp4') ? 'Microphone Take.m4a' : 'Microphone Take.webm',
               offset, listenMode, beatPosition, interrupted)
-          } else if (interrupted) {
-            setRecordingNotice('Recording interrupted before any audio could be captured.')
+          } else {
+            setRecordingNotice('The microphone captured no audio. Try another take.')
           }
         }
         recorder.current = device
         recordingStart.current = startAt
-        if (sound && decoded && beat) {
-          const channelGain = channels.find(channel => channel.track === 'instrumental')?.gain ?? beat.suggested_gain ?? .62
-          const monitorGain = channelGain === 0 ? 0 : Math.min(1, channelGain / (beat.suggested_gain ?? channelGain))
-          const time = sound.start(decoded, startAt, [{
-            track:'instrumental', gain:monitorGain,
-            mute:false, solo:false,
-          }])
+        if (decoded) {
+          const time = sound.start(decoded, startAt, backing.channels)
           recordMonitor.current = {time}
+        }
+        if (document.hidden || inputs.some(track => track.readyState === 'ended')) {
+          throw new Error('Microphone unavailable. Return to the studio and try again.')
         }
         device.start(1000)
         setInputLevel(0)
@@ -494,11 +542,22 @@ function App() {
     throw new Error('Processing is taking longer than expected. Check your project again soon.')
   }
 
+  function hasSignal(strip: Channel[]) {
+    const anySolo = strip.some(channel => channel.solo)
+    return strip.some(channel => !channel.mute && channel.gain > 0 && (!anySolo || channel.solo))
+  }
+
   const produce = () => task('Producing your song…', async () => {
     if (!project) return
+    stopPlayback()
+    const strip = arrangementChannels(channels)
+    if (!hasSignal(strip)) {
+      throw new Error('Unmute a track and raise its volume before producing.')
+    }
     sync(await waitForJob(project, '/jobs/produce', {
       style,
       instruction:prompt,
+      arrangement:strip,
       generated_layers:generatedLayers,
       layer_source:generatedLayers.length && project.sources[layerSource] ? layerSource : undefined,
     }))
@@ -514,8 +573,11 @@ function App() {
 
   const mix = () => task('Rendering mix…', async () => {
     if (!project) return
+    stopPlayback()
+    const stems = channels.filter(c => project.tracks[c.track])
+    if (!hasSignal(stems)) throw new Error('Unmute a track and raise its volume before mixing.')
     sync(await waitForJob(project, '/jobs/mix', {
-      channels: channels.filter(c => project.tracks[c.track]),
+      channels: stems,
     }))
     setMode('Produced')
   })
@@ -524,13 +586,30 @@ function App() {
     if (values.gain !== undefined) previewGainEdits.current.add(track)
     const next = channels.map(channel => channel.track === track ? {...channel, ...values} : channel)
     setChannels(next)
-    if (preview.current) studioAudio.current?.update(arrangementChannels(next))
-    if (active) setDirty(true)
+    if (preview.current) studioAudio.current?.update(mixerMode ? next : arrangementChannels(next))
+    if (mode === 'Produced') selectMode(project?.mix_stale ? 'Original' : 'Mixer')
+    if (mode === 'Track') selectMode(project?.tracks[track] && !project.mix_stale ? 'Mixer' : 'Original')
+    if (active && !project?.mix_stale) setDirty(true)
+  }
+
+  function editTake(take: Media, offset?: number, undo = false) {
+    if (!project || !selectedSource || !captureTrack) return
+    void task('Saving take…', async () => {
+      const next = await api<Project>(`/projects/${project.id}/source/${captureTrack}/take`, 'PATCH', {
+        current_url:selectedSource.url, take_url:take.url, offset,
+      })
+      setLastMove(undo || offset === undefined ? null : {url:selectedSource.url, offset:selectedSource.offset ?? 0})
+      sync(next, true)
+      setMode('Original')
+      setPosition(Math.max(0, next.sources[captureTrack].offset ?? 0))
+    })
   }
 
   const nudgeClip = (delta_ms: -10 | 10) => task('Moving clip…', async () => {
     if (!project || !captureTrack) return
-    sync(await api<Project>(`/projects/${project.id}/source/${captureTrack}/offset`, 'PATCH', {delta_ms}), true)
+    const next = await api<Project>(`/projects/${project.id}/source/${captureTrack}/offset`, 'PATCH', {delta_ms})
+    if (selectedSource) setLastMove({url:selectedSource.url, offset:selectedSource.offset ?? 0})
+    sync(next, true)
     setMode('Original')
   })
 
@@ -539,14 +618,18 @@ function App() {
       stopPlayback()
       return
     }
-    if (mode === 'Original') {
-      if (!arrangement.length) return
+    if (multitrack) {
+      if (!playbackClips.length) return
+      if (!hasSignal(previewChannels.current)) {
+        setError('All audible tracks are muted or turned down.')
+        return
+      }
       const request = ++previewEpoch.current
       setStartingPreview(true)
       try {
         const sound = getStudioAudio()
-        sound.retain(arrangement.map(clip => clip.url))
-        const [, clips] = await Promise.all([sound.resume(), sound.prepare(arrangement)])
+        sound.retain(playbackClips.map(clip => clip.url))
+        const [, clips] = await Promise.all([sound.resume(), sound.prepare(playbackClips)])
         if (request !== previewEpoch.current) return
         const from = position >= arrangementEnd ? 0 : position
         preview.current = {clips, position:from, time:sound.start(clips, from, previewChannels.current)}
@@ -616,7 +699,7 @@ function App() {
             sync(await api<Project>(`/projects/${p.id}`, 'PATCH', {title:name}))
           }) }}><input aria-label="Project name" autoFocus required maxLength={80} value={name} onChange={e => setName(e.target.value)}/><button>Save</button></form>
           : <h1><button disabled={!!busy || recording} onClick={() => {setName(project?.title || 'Untitled Session'); setRename(true)}}>{project?.title || 'Untitled Session'} <ChevronDown size={19}/></button></h1>}
-          <p>Capture a take. Make it yours.</p></div>
+</div>
           <span className="session-status" role="status"><span className="status-dot"/> {recording ? 'Recording' : busy || (project ? 'Saved' : 'Ready to record')}</span>
         </div>
 
@@ -625,6 +708,24 @@ function App() {
           const file = event.dataTransfer.files[0]
           if (file && !recording && !busy && captureTrack) void upload(captureTrack,file,file.name)
         }}>
+          {retry && <div className="recovery" role="status">
+            <span>Take held on this page. Save it before leaving.</span>
+            {retry.project === project?.id && <button className="beat-button" disabled={!!busy} onClick={retry.save}>Retry save</button>}
+            <button className="beat-button" onClick={() => {
+              const file = URL.createObjectURL(retry.blob)
+              const link = document.createElement('a')
+              link.href = file
+              link.download = retry.name
+              link.click()
+              window.setTimeout(() => URL.revokeObjectURL(file), 60000)
+            }}>Download take</button>
+            <button className="beat-button" onClick={() => {
+              if (window.confirm('Discard this unsaved recording?')) {
+                setRetry(null)
+                setRecordingNotice('')
+              }
+            }}>Discard</button>
+          </div>}
           {recordingNotice && <p role="status">{recordingNotice}</p>}
           {recording && <div className="input-meter">
             <meter aria-label="Microphone input level" min={0} max={1} value={inputLevel}/>
@@ -638,15 +739,18 @@ function App() {
               setRecordingMode(value)
             }}><option value="speaker">Speaker</option><option value="headphones">Headphones</option></select>
           </label>}
-          <div className="capture-copy"><div className="capture-mark"><Mic size={23}/></div><div><h2>{recording ? `Recording ${captureLabel} · ${clock(elapsed)}` : captureLabel || 'Record your vocals'}</h2><p>{recording && beat ? 'Playing the instrumental while you record.' : captureTrack ? 'Record or upload audio to this track.' : 'Add a vocal track to start recording.'}</p></div></div>
+          {captureTrack && arrangement.some(clip => clip.track !== captureTrack && clip.track !== 'instrumental') &&
+            <label className="overdub"><input type="checkbox" checked={overdub} disabled={recording || !!busy}
+              onChange={event => setOverdub(event.target.checked)}/> Hear other vocals while recording</label>}
+          <div className="capture-copy"><div className="capture-mark"><Mic size={23}/></div><div><h2>{recording ? `Recording ${captureLabel} · ${clock(elapsed)}` : captureLabel || 'Record your vocals'}</h2><p>{recording ? 'Tap Stop to save your take.' : captureTrack ? 'Record or upload audio to this track.' : 'Add a vocal track to start recording.'}</p></div></div>
           <div className="capture-buttons">
             {captureTrack ? <>
-              <button className={`record-button ${recording ? 'is-recording' : ''}`} disabled={!ready || !!busy} onClick={() => void record()}>{recording ? <Square size={14} fill="currentColor"/> : <span className="record-dot"/>}{recording ? 'Stop recording' : 'Record'}</button>
+              <button className={`record-button ${recording ? 'is-recording' : ''}`} disabled={!ready || !!busy || !!retry} onClick={() => void record()}>{recording ? <Square size={14} fill="currentColor"/> : <span className="record-dot"/>}{recording ? 'Stop recording' : 'Record'}</button>
               <button className="subtle-button" disabled={!ready || recording || !!busy} onClick={() => chooseVocalFile(captureTrack)}><Upload size={16}/> Upload</button>
             </> : <button className="record-button" disabled={!ready || !!busy || recording} onClick={() => setDrawer('tracks')}><Plus size={16}/> Add vocal track</button>}
           </div>
           {hasVocals && <button className="producer-jump" onClick={() => document.getElementById('producer')?.scrollIntoView({behavior:'smooth',block:'start'})}><Sparkles size={14}/> Producer</button>}
-        <div className="capture-decoration" aria-hidden="true">{Array.from({length:42}, (_, i) => <i key={i} style={{height: `${8+Math.abs(Math.sin(i*1.6)*Math.cos(i*.15))*80}px`}}/>)}</div>
+
           <input ref={vocalFile} type="file" hidden accept="audio/*,.m4a,.wav,.mp3,.webm,.flac,.ogg" onChange={e => {const file=e.target.files?.[0]; if (file && uploadTarget.current) void upload(uploadTarget.current,file,file.name);e.target.value=''}}/>
           <input ref={beatFile} type="file" hidden accept="audio/*,.m4a,.wav,.mp3,.webm,.flac,.ogg" onChange={e => {const file=e.target.files?.[0]; if (file) void upload('instrumental',file,file.name);e.target.value=''}}/>
         </div>
@@ -660,12 +764,15 @@ function App() {
           <div className="transport">
             <div className="play-controls"><button className="icon-button rewind" aria-label="Return to start" onClick={() => seek(0)} disabled={recording || !!busy}><RotateCcw size={15}/></button>
             <button className="play" aria-label={playing || startingPreview ? 'Pause' : 'Play'} disabled={!canPlay || recording || !!busy} onClick={() => void play()}>{playing || startingPreview ? <Pause size={17} fill="currentColor"/> : <Play size={16} fill="currentColor"/>}</button>
-            <span className="time">{clock(position)} <i>/ {clock(total)}</i></span></div>
-            <div className="ab-control" aria-label="Compare playback">
+            <span className="time">{clock(position)}<small>.{String(Math.floor(position*100)%100).padStart(2,'0')}</small> <i>/ {clock(total)}</i></span></div>
+            <div className="ab-control"  aria-label="Compare playback">
               <button className={mode==='Original' ? 'chosen' : ''} onClick={() => selectMode('Original')} disabled={recording || !!busy}>Arrangement</button>
+              {active && !project?.mix_stale && <button className={mixerMode ? 'chosen' : ''} onClick={() => selectMode('Mixer')} disabled={recording || !!busy}>Mixer</button>}
               <button className={mode==='Produced' ? 'chosen' : ''} onClick={() => selectMode('Produced')} disabled={!active || recording || !!busy}>Produced</button>
             </div>
           </div>
+          {mode === 'Track' && <div className="audition">Listening to {tracks.find(t=>t[0]===selected)?.[1]} only
+            <button className="beat-button" onClick={() => selectMode('Original')} disabled={recording || !!busy}>Full arrangement</button></div>}
           <div className="scrub-bar"><input type="range" aria-label="Playhead position" min="0" max={timelineDuration} step="0.01" value={Math.min(position,timelineDuration)} disabled={recording || !!busy} onChange={event => seek(Number(event.target.value))}/></div>
           <div className="timeline" aria-label="Track timeline">
             <div className="track-labels">
@@ -673,12 +780,12 @@ function App() {
               {tracks.map(([id,label,color,Icon]) => {
                 const channel = channels.find(c=>c.track===id)!
                 return <div key={id} className={`track-label ${selected===id ? 'selected' : ''}`} style={{'--track':color} as React.CSSProperties}>
-                  <button className="track-select" disabled={recording || !!busy} aria-label={media[id] ? `Select ${label} for playback` : label} onClick={() => {setSelected(id); if (media[id]) selectMode('Track')}}><span className="track-icon"><Icon size={15}/></span><span>{label}<small>{id === 'instrumental' ? 'BEAT' : id === 'lead' || id.startsWith('vocal-') ? 'VOCAL' : 'LAYER'}</small></span></button>
+                  <button className="track-select" disabled={recording || !!busy} aria-label={media[id] ? `Select ${label} for playback` : label} onClick={() => chooseLane(id)}><span className="track-icon"><Icon size={15}/></span><span>{label}<small>{id === 'instrumental' ? 'BEAT' : id === 'lead' || id.startsWith('vocal-') ? 'VOCAL' : 'LAYER'}</small></span></button>
                   <div className="channel-buttons"><button aria-label={`Mute ${label}`} aria-pressed={channel.mute} disabled={!media[id] || !!busy || recording} onClick={() => changeChannel(id,{mute:!channel.mute})}>M</button><button aria-label={`Solo ${label}`} aria-pressed={channel.solo} disabled={!media[id] || !!busy || recording} onClick={() => changeChannel(id,{solo:!channel.solo})}>S</button></div>
                 </div>
               })}
             </div>
-            <div className="timeline-scroll">
+            <div className="timeline-scroll" ref={timelineScroll}>
               <div className="timeline-content" style={{width:`${zoom*100}%`}}>
                 <div className="ruler" onPointerDown={event => {
                   if (recording || busy || event.button !== 0) return
@@ -688,9 +795,36 @@ function App() {
                 }} onPointerMove={event => { if (scrubPointer.current === event.pointerId) scrub(event) }}
                   onLostPointerCapture={() => { scrubPointer.current = null }}>{Array.from({length:6},(_,i)=><span key={i}>{clock(timelineDuration*i/6)}</span>)}</div>
                 {tracks.map(([id,label,color]) => {
-                  const clip=media[id]
+                  const source = mixerMode ? project?.tracks[id] : media[id]
+                  const movable = source && id === captureTrack && !mixerMode
+                  const clip = movable && dragStart !== null ? {...source,offset:dragStart} : source
                   return <div className={`track-lane ${selected===id ? 'lane-selected' : ''}`} key={id}>
-                    {clip ? <button className="clip" disabled={recording || !!busy} style={{marginLeft:`${Math.max(0,clip.offset || 0)/timelineDuration*100}%`,width:`${Math.min(100, (clip.duration+Math.min(0,clip.offset || 0))/timelineDuration*100)}%`, '--track':color} as React.CSSProperties} onClick={() => {setSelected(id);selectMode('Track')}} aria-label={`Select ${label} clip`}><span>{clip.name || label}</span><Wave peaks={clip.peaks} color={color}/></button>
+                    {movable && !recording && !busy && <button className="move-handle" aria-label="Drag vocal to move"
+                      style={{left:Math.max(0,clip?.offset ?? 0)/timelineDuration*100+'%'}}
+                      onPointerDown={event => {
+                        if (event.button !== 0) return
+                        stopPlayback()
+                        event.currentTarget.setPointerCapture(event.pointerId)
+                        const scale = timelineDuration / event.currentTarget.parentElement!.getBoundingClientRect().width
+                        dragOrigin.current = {x:event.clientX,seconds:source.offset ?? 0,scale}
+                        setDragStart(source.offset ?? 0)
+                      }}
+                      onPointerMove={event => {
+                        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+                        const {x,seconds,scale} = dragOrigin.current
+                        setDragStart(Math.min(600,Math.max(-2,.01-source.duration,seconds+(event.clientX-x)*scale)))
+                      }}
+                      onPointerUp={() => {
+                        if (dragStart !== null && dragStart !== (source.offset ?? 0)) editTake(source, dragStart)
+                        setDragStart(null)
+                      }}
+                      onLostPointerCapture={() => setDragStart(null)}
+                      onClick={event => { if (event.detail === 0) editTake(source,position) }}>↔</button>}
+                    {recording && id === captureTrack && <div className="live-region" style={{
+                      left:recordingStart.current/timelineDuration*100+'%',
+                      width:Math.max(0,position-recordingStart.current)/timelineDuration*100+'%',
+                    }}/>}
+                    {clip ? <button className="clip" disabled={recording || !!busy} style={{marginLeft:`${Math.max(0,clip.offset || 0)/timelineDuration*100}%`,width:`${Math.min(100, (clip.duration+Math.min(0,clip.offset || 0))/timelineDuration*100)}%`, '--track':color} as React.CSSProperties} onClick={() => chooseLane(id)} aria-label={`Select ${label} clip`}><span>{clip.name || label}</span><Wave peaks={clip.peaks} color={color}/></button>
                       : (id==='lead' || id.startsWith('vocal-')) ? <button className="empty-clip" disabled={!ready || recording || !!busy} onClick={() => chooseVocalFile(id)} onDragOver={event => event.preventDefault()} onDrop={event => {
                         event.preventDefault()
                         const file = event.dataTransfer.files[0]
@@ -706,11 +840,18 @@ function App() {
             <div className="track-gain"><Volume2 size={16}/><label htmlFor="gain">{tracks.find(t => t[0]===selected)?.[1]}</label>
             <input id="gain" aria-label="Selected track volume" type="range" min="0" max="2" step=".01" value={selectedGain} disabled={!media[selected] || !!busy || recording} onChange={e => changeChannel(selected,{gain:Number(e.target.value)})}/>
             <span>{Math.round((selectedGain)*100)}%</span>
-            {dirty && !project?.mix_stale && <button className="apply-mix" disabled={!!busy} onClick={() => void mix()}>Apply mix</button>}</div>
-            <div className="zoom"><button className="icon-button" aria-label="Zoom out" disabled={zoom<=1} onClick={() => setZoom(zoom-.5)}><ChevronLeft size={15}/></button><span>{zoom*100}%</span><button className="icon-button" aria-label="Zoom in" disabled={zoom>=3} onClick={() => setZoom(zoom+.5)}><ChevronRight size={15}/></button></div>
+            {dirty && !project?.mix_stale && <button className="apply-mix" disabled={recording || !!busy} onClick={() => void mix()}>Apply mix</button>}</div>
+            <div className="zoom"><button className="icon-button" aria-label="Zoom out" disabled={zoom<=1} onClick={() => setZoom(Math.max(1,zoom/2))}><ChevronLeft size={15}/></button><span>{zoom*100}%</span><button className="icon-button" aria-label="Zoom in" disabled={zoom>=12} onClick={() => setZoom(Math.min(12,zoom*2))}><ChevronRight size={15}/></button></div>
           </div>
-          {captureTrack && project?.sources[captureTrack] && <div className="clip-nudge" role="group" aria-label="Nudge clip">
-            <span>Clip start</span><output aria-label="Clip start offset">{Math.round((project.sources[captureTrack].offset || 0) * 1000)} ms</output>
+          {captureTrack && selectedSource && <div className="clip-nudge" role="group" aria-label="Nudge clip">
+            {takes.length > 1 && <select aria-label="Active take" value={selectedSource.url} disabled={!!busy || recording}
+              onChange={e => editTake(takes.find(t => t.url === e.target.value)!)}>
+              {takes.map((take,i) => <option key={take.url} value={take.url}>Take {i+1} · {clock(take.duration)}</option>)}
+            </select>}
+            <button className="beat-button" disabled={!!busy || recording || position > 600} onClick={() => editTake(selectedSource,position)}>Move to cursor</button>
+            {lastMove?.url === selectedSource.url && <button className="beat-button" disabled={recording || !!busy}
+              onClick={() => editTake(selectedSource,lastMove.offset,true)}>Undo move</button>}
+            <output aria-label="Clip start offset">{Math.round((dragStart ?? selectedSource.offset ?? 0) * 1000)} ms</output>
             <button className="beat-button" aria-label="Nudge clip earlier by 10 ms" disabled={!!busy || recording} onClick={() => void nudgeClip(-10)}>−10 ms</button>
             <button className="beat-button" aria-label="Nudge clip later by 10 ms" disabled={!!busy || recording} onClick={() => void nudgeClip(10)}>+10 ms</button>
           </div>}
@@ -734,8 +875,8 @@ function App() {
         </div>}
         {project?.mix_stale && <p className="produce-note">Export uses your last mix. Produce again to include arrangement changes.</p>}
         <audio ref={audio} src={current?.url} preload="metadata" onTimeUpdate={e => {
-          if (!e.currentTarget.paused && !recording) setPosition(e.currentTarget.currentTime + (current?.offset || 0))
-        }} onPlay={() => {if (mode !== 'Original') setPlaying(true)}} onPause={() => {if (mode !== 'Original') setPlaying(false)}} onEnded={() => {if (mode !== 'Original') setPlaying(false)}}/>
+          if (!multitrack && !e.currentTarget.paused && !recording) setPosition(e.currentTarget.currentTime + (current?.offset || 0))
+        }} onPlay={() => {if (!multitrack) setPlaying(true)}} onPause={() => {if (!multitrack) setPlaying(false)}} onEnded={() => {if (!multitrack) setPlaying(false)}}/>
       </section>
 
       <aside className="producer" id="producer">
@@ -820,7 +961,7 @@ function App() {
             stopPlayback();setProjects(list => list.filter(p=>p.id!==project.id));setProject(null);setGeneratedLayers([]);setLayerSource('');setChannels(starterChannels());setSelected('instrumental');setPosition(0);setDirty(false);setMode('Original');setPrompt('');setDrawer(null)
           })
         }}>{confirmDelete ? `Permanently delete “${project.title}”` : 'Delete current project'}</button>}
-      </> : <div className="help-copy"><p>Import a beat, add the vocal tracks you want, and drag the playhead to where you want to record. Select a vocal track before tapping Record. The beat plays while you record.</p><p>Use Arrangement to hear your takes together before producing. Select a clip to hear it by itself. Mute, solo, and volume also work in the arrangement preview. Export the rendered master as WAV or MP3.</p><p>Try brighter, darker, warmer, more reverb, dry, or drop the beat at 0:30.</p></div>}
+      </> : <div className="help-copy"><p>Import a beat, add the vocal tracks you want, and drag the playhead to where you want to record. Select a vocal track before tapping Record. The beat plays while you record.</p><p>Use Arrangement to hear your takes together before producing. Select a clip to adjust it. Tap S to solo it. Mixer previews produced tracks before you apply the mix. Mute, solo, and volume also work in the arrangement preview. Export the rendered master as WAV or MP3.</p><p>Try brighter, darker, warmer, more reverb, dry, or drop the beat at 0:30.</p></div>}
     </section></div>}
   </>
 }

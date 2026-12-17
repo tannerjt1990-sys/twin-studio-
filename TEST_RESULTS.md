@@ -170,3 +170,11 @@ The first hosted run passed the build, audio suite, production and Chromium chec
 [CI passed](https://github.com/tannerjt1990-sys/twin-studio-/actions/runs/49079318534) at `75bde19`. Chromium verified unity gain at the default beat level and proportional attenuation when the fader is lowered. Railway reported deployment 8508687915 successful at that commit. The live health check returned ok with Supabase.
 
 The post-release branch adds source-level vocal previews, a muted output for the meter and a speaker-measured latency label. The build and Chromium microphone and upload tests passed locally. Under concurrent browser load Linux WebKit timed out waiting for single-track playback. The standalone rerun passed. Physical iPhone routing and meter behavior remain unverified.
+
+### Mobile DAW rebuild, 2026-12-17
+
+- TypeScript and Vite production build passed.
+- Chromium mobile smoke passed with a browser test microphone and separately with a speech upload. Added coverage for full playback after selection, monitoring other lanes without the armed lane, retry after a forced save failure, three takes, clip movement and undo, and live stem playback.
+- Linux WebKit passed speech upload through production, mixing, export and deletion. Physical iPhone Safari, Bluetooth latency and hardware microphone quality remain unverified.
+- Production smoke with layers rendered five vocal stems and a 12-second mix at -17.29 LUFS and -3.53 dBTP. Outputs were stereo 48 kHz 24-bit WAV and 256 kbps MP3. This fixture tests signal processing, not musical quality.
+- Development-only analysis used morluto/rea (rea-agents 7.2.0) on compiled Vite assets. Fed its symbol coordinates to storytold/craft-anything 0.7.0 (js-source-locate) with local source maps. From 6704a17 to the rebuild, getUserMedia mapped from main.tsx line 373 to 423, the analyser from 394 to 444, and buffer scheduling stayed in studio-audio.ts line 53. Source maps and reports are excluded from release assets.

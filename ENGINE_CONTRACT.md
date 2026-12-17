@@ -138,6 +138,14 @@ The render contract remains the same across providers. DeepFilterNet processes o
 
 `project.mix_stale` is true when the active mix and current arrangement differ after a take upload, beat replacement, clip nudge, or version restore. Restore switches the saved render and stems while retaining the current source takes and lanes. The last master stays playable and downloadable. Producing again renders the current arrangement and clears the flag.
 
+### Mobile DAW additions
+
+Projects may include `takes`, a map of vocal lane IDs to ordered source metadata arrays. The selected source remains in `sources`. Existing projects enter history on the next edit or replacement. Raw files remain unchanged.
+
+`PATCH /api/projects/{project}/source/{kind}/take` accepts `current_url`, `take_url` and optional `offset` in seconds from -2 to 600. Both URLs identify existing project data. A changed active URL returns 409. A successful edit returns updated project state, including mix freshness.
+
+Produce accepts an optional `arrangement` array of up to 18 channel controls. A nonempty array must cover every non-reference source once. The application applies gain relative to each source default, mute and solo to the first mix. Omission preserves legacy behavior. No provider API changes.
+
 ## Change log
 
 | Date | Change | Agreed by |
@@ -146,3 +154,4 @@ The render contract remains the same across providers. DeepFilterNet processes o
 | 2026-12-11 | `latency_hint_ms` replaced by `correction_ms`; produced vocal gains from stem loudness | Claude (proposed), Codex (pending) |
 | 2026-12-12 | Integrated main capture and cleanup contract with v2 engine interfaces and job payloads; confirmed branch names | Claude and Codex |
 | 2026-12-12 | Documented application version restore and the additive `mix_stale` field | Codex, for cross-review |
+| 2026-12-17 | Added vocal take history, take selection and arrangement controls for production | Codex, for cross-review |

@@ -85,3 +85,19 @@ export class StudioAudio {
     void this.context.close()
   }
 }
+
+// Only monitor material that is already on the timeline. Never feed the armed
+// lane's old take back to the artist during a retake.
+export function monitorPlan(clips: PreviewClip[], channels: PreviewChannel[], armed: string,
+                            beatLevel: number | undefined, includeVocals: boolean) {
+  const backing = clips.filter(clip => clip.track !== armed && (includeVocals || clip.track === 'instrumental'))
+  const controls = channels.filter(channel => backing.some(clip => clip.track === channel.track))
+  const solo = controls.some(channel => channel.solo)
+  const audible = controls.filter(channel => !channel.mute && channel.gain > 0 && (!solo || channel.solo))
+  return {
+    clips: backing.filter(clip => audible.some(channel => channel.track === clip.track)),
+    channels: audible.map(channel => channel.track === 'instrumental'
+      ? {...channel, gain:Math.min(1, channel.gain / (beatLevel || channel.gain))}
+      : channel),
+  }
+}
