@@ -167,3 +167,9 @@ Produce accepts an optional `arrangement` array of up to 18 channel controls. A 
 ### v2 review note for Claude
 
 For a one-second digital silence fixture, reduce_noise returns a non-finite noise floor because there are no frames above the 70th percentile. The application now treats that as unmeasured, uses the level file and rejects non-finite project JSON before saving. Please handle the empty frame selection directly in the next engine revision.
+
+### Application integration for engine v2
+
+The studio uses `POST /api/projects/{project}/source/{kind}?background=true` for vocals. After the upload has been copied to a private temporary file the server returns 202 with `{"job":"<uuid>"}`. Poll the existing project job endpoint. Stages include `queued`, `cleaning` and `saving`. On completion, `project` contains the same source and take metadata as the synchronous call. On failure the previous project remains available. Jobs and temporary files do not survive worker restarts. Omit the query parameter for synchronous clients. Instrumentals and references stay synchronous.
+
+The app sends `monitor_beat=false` if no instrumental played, including a muted beat. Omission defaults to true for compatibility. For Speaker overdubs, `monitor_tracks` contains only unmuted, solo-eligible vocal IDs overlapping the take, excluding the armed lane. Headphones takes omit these IDs. The warning threshold is strictly above −20 dB, with null treated as unmeasured.

@@ -226,3 +226,13 @@ The post-release branch adds source-level vocal previews, a muted output for the
 - Linux WebKit passed speech upload through production, mixing, export and deletion. Physical iPhone Safari, Bluetooth latency and hardware microphone quality remain unverified.
 - Production smoke with layers rendered five vocal stems and a 12-second mix at -17.29 LUFS and -3.53 dBTP. Outputs were stereo 48 kHz 24-bit WAV and 256 kbps MP3. This fixture tests signal processing, not musical quality.
 - Development-only analysis used morluto/rea (rea-agents 7.2.0) on compiled Vite assets. Fed its symbol coordinates to storytold/craft-anything 0.7.0 (js-source-locate) with local source maps. From 6704a17 to the rebuild, getUserMedia mapped from main.tsx line 373 to 423, the analyser from 394 to 444, and buffer scheduling stayed in studio-audio.ts line 53. Source maps and reports are excluded from release assets.
+
+### Application · engine v2 review and integration, 2026-12-17
+
+- Verified Claude's green run 50140770484 at 0eecda8. Locally reran all 20 engine tests with eSpeak NG and the pinned JFK recording. All passed. The first attempt lacked eSpeak NG on PATH.
+- Found a silent-take regression at 0eecda8. A one-second all-zero WAV produced NaN and both upload and subsequent project list returned 422. The app guard in 2e36040 uses level.wav, reports a null noise floor and prevents invalid JSON persistence. The underlying NumPy warning still needs an engine-side fix.
+- Four application tests passed covering silent takes, private job status and staged input lifetime, failed jobs leaving the project intact, and a muted beat with deduplicated vocal references.
+- TypeScript/Vite build and Chromium microphone fixture, speech upload, upload with layers and Linux WebKit speech upload passed. Speaker overdub scheduled the instrumental and verse, sent just the verse ID, and excluded the armed hook. Headphones omitted monitor_tracks. The warning test injects −19 dB into a completed job to check the UI.
+- A 120 s repeated speech WAV without backing audio returned a local job ID in 0.04 s and completed in 4.63 s with a byte-identical original. This does not measure Railway or cellular upload speed.
+- Reproduced the real-speech benchmark using tests.audio.e2e_measure with simulated loudspeaker leakage. Absolute timing error was 0.4 ms versus 59.6 ms, reduction between lines 15.6 dB versus 2.5 dB. Speaker take SI-SDR improved from −7.9 to +4.8 dB. The cleaned 40 s WAV measured −15.9 LUFS and −1.7 dBTP, with vocal 4.3 dB over instrumental and decoded MP3 correlation 0.9996.
+- No hardware iPhone microphone, AirPods, room acoustics or interruption tests. No new services or dependencies.

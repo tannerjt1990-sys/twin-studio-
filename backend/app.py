@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
@@ -296,7 +297,46 @@ def source(request: Request, project: UUID, kind: str, file: UploadFile,
            offset: float = Form(default=0, ge=-2, le=600),
            monitor: Literal["speaker", "headphones", "none", "unknown"] = Form(default="unknown"),
            beat_position: float | None = Form(default=None, ge=0, le=600),
-           monitor_tracks: str = Form(default="", max_length=2000)):
+           monitor_tracks: str = Form(default="", max_length=2000),
+           monitor_beat: bool = Form(default=True), background: bool = False):
+    options = (kind, offset, monitor, beat_position, monitor_tracks, monitor_beat)
+    if not background or kind in {"instrumental", "reference"}:
+        return ingest_source(request, project, file, *options)
+
+    # FastAPI closes multipart uploads when the request ends. Transfer ownership
+    # of a bounded, private file to the worker before returning the job ID.
+    load(request, project)
+    staged = tempfile.TemporaryFile()
+    try:
+        copy_upload(file, staged)
+        staged.seek(0)
+        upload = UploadFile(staged, filename=file.filename)
+        job = queue_audio(request, project, clean_upload, (upload, options))
+    except Exception:
+        staged.close()
+        raise
+    return JSONResponse(job, status_code=202)
+
+
+def copy_upload(file: UploadFile, output):
+    size = 0
+    while chunk := file.file.read(1024 * 1024):
+        size += len(chunk)
+        if size > 100 * 1024 * 1024:
+            raise HTTPException(413, "The maximum upload size is 100 MB.")
+        output.write(chunk)
+
+
+def clean_upload(request: Request, project: UUID, body):
+    upload, options = body
+    with upload.file:
+        report_stage(request, "cleaning")
+        ingest_source(request, project, upload, *options)
+
+
+def ingest_source(request: Request, project: UUID, file: UploadFile, kind: str,
+                  offset: float, monitor: str, beat_position: float | None,
+                  monitor_tracks: str, monitor_beat: bool):
     with lock_for(project), render_slots:
         state, directory = load(request, project)
         if kind not in {"lead", "instrumental", "reference"} and not any(
@@ -308,13 +348,8 @@ def source(request: Request, project: UUID, kind: str, file: UploadFile,
         folder.mkdir()
         raw = folder / "original"
         try:
-            size = 0
             with raw.open("xb") as output:
-                while chunk := file.file.read(1024 * 1024):
-                    size += len(chunk)
-                    if size > 100 * 1024 * 1024:
-                        raise HTTPException(413, "The maximum upload size is 100 MB.")
-                    output.write(chunk)
+                copy_upload(file, output)
             raw.chmod(0o400)
             wav = folder / "source.wav"
             RecordingEngine().ingest(raw, wav)
@@ -334,7 +369,7 @@ def source(request: Request, project: UUID, kind: str, file: UploadFile,
                           if track and track not in {kind, "instrumental", "reference"} and track in state["sources"]]
                 estimate = offset
                 result = vocal_cleanup.process_take(
-                    wav, folder, stored_media(directory, beat["url"]) if speaker and beat else None,
+                    wav, folder, stored_media(directory, beat["url"]) if speaker and beat and monitor_beat else None,
                     beat_position if beat_position is not None else estimate,
                     [(stored_media(directory, clip["url"]), clip.get("offset", 0)) for clip in others] if speaker else None)
                 metadata.update(vocal_take_metadata(result, folder, f"/api/projects/{project}/media/{uid}",
@@ -349,6 +384,7 @@ def source(request: Request, project: UUID, kind: str, file: UploadFile,
             state["sources"][kind] = metadata
             if kind != "reference":
                 state["mix_stale"] = bool(state["active"])
+            report_stage(request, "saving")
             storage.persist(folder)
             return save(project, state)
         except Exception:

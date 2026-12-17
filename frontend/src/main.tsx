@@ -37,12 +37,13 @@ const styles = [
   ['Punchy', 'Bold & upfront', SlidersHorizontal],
 ] as const
 type Style = typeof styles[number][0]
-type Media = {url: string; peaks: number[]; duration: number; offset?: number; name?: string; raw_url?: string; suggested_gain?: number; sync?: {method: string; correction_ms: number | null}}
+type Media = {url: string; peaks: number[]; duration: number; offset?: number; name?: string; raw_url?: string; suggested_gain?: number; processing?: {noise_floor_db?: number | null}; sync?: {method: string; correction_ms: number | null}}
 type Channel = {track: string; gain: number; mute: boolean; solo: boolean}
 type Version = {id: string; style: Style; master: Media; mp3: string; channels: Channel[]; instruction: string; quality?: Quality; generated_layers?: GeneratedLayer[]; layer_source?: string}
 type Project = {id: string; title: string; style: Style; lanes?: TrackLane[]; sources: Record<string, Media>; tracks: Record<string, Media>; active: Version | null; versions: Version[]; mix_stale?: boolean; takes?: Record<string,Media[]>}
 const jobStageLabels: Record<string, string> = {
   queued: 'Waiting for an audio worker…',
+  cleaning: 'Cleaning vocals…',
   analyzing: 'Analyzing vocals…',
   planning: 'Planning production…',
   rendering: 'Processing tracks…',
@@ -345,20 +346,25 @@ function App() {
   }
 
   async function upload(kind: string, blob: Blob, filename: string, offset = 0,
-                        monitor: RecordingMode | 'none' = 'none', beatPosition?: number, partial = false) {
+                        monitor: RecordingMode | 'none' = 'none', beatPosition?: number, partial = false, monitored: string[] = []) {
     await task(kind === 'reference' ? 'Importing reference…' : kind === 'instrumental' ? 'Importing instrumental…' : 'Importing vocal…', async () => {
       const p = await getProject()
       const form = new FormData()
       form.append('file', blob, filename)
       form.append('offset', String(offset))
-      form.append('monitor', beatPosition === undefined ? 'none' : monitor)
+      form.append('monitor', monitor)
+      form.append('monitor_beat', String(beatPosition !== undefined))
+      if (monitor === 'speaker' && monitored.length) form.append('monitor_tracks', monitored.join(','))
       if (beatPosition !== undefined) form.append('beat_position', String(beatPosition))
       let next: Project
       try {
-        next = await api<Project>(`/projects/${p.id}/source/${kind}`, 'POST', form)
+        const path = `/source/${kind}`
+        next = kind === 'instrumental' || kind === 'reference'
+          ? await api<Project>(`/projects/${p.id}${path}`, 'POST', form)
+          : await waitForJob(p, path + '?background=true', form)
       } catch (error) {
         if (monitor !== 'none') {
-          setRetry({blob, name:filename, project:p.id, save:() => void upload(kind, blob, filename, offset, monitor, beatPosition, partial)})
+          setRetry({blob, name:filename, project:p.id, save:() => void upload(kind, blob, filename, offset, monitor, beatPosition, partial, monitored)})
         }
         throw error
       }
@@ -367,7 +373,12 @@ function App() {
         setPosition(recordingStart.current)
       }
       sync(next, true, kind)
-      if (partial) setRecordingNotice('Recording interrupted. Partial take saved.')
+      const floor = next.sources[kind]?.processing?.noise_floor_db
+      const warn = monitor === 'headphones' && floor != null && floor > -20
+      setRecordingNotice([
+        partial && 'Recording interrupted. Partial take saved.',
+        warn && 'This take sounds like the beat played out loud. Record in Speaker mode for cleanup.',
+      ].filter(Boolean).join(' '))
       if (kind !== 'reference') {
         setMode('Original')
         setSelected(kind)
@@ -388,7 +399,7 @@ function App() {
       const startAt = Math.min(600, position)
       const session = audioSession()
       const listenMode = recordingMode
-      const backing = monitorPlan(arrangement, arrangementChannels(channels), captureTrack, beat?.suggested_gain, overdub && listenMode === 'headphones')
+      const backing = monitorPlan(arrangement, arrangementChannels(channels), captureTrack, beat?.suggested_gain, overdub)
       if (beat && startAt >= beat.duration && backing.clips.some(clip => clip.track === 'instrumental')) {
         throw new Error('Move the playhead earlier to record over the beat.')
       }
@@ -493,14 +504,19 @@ function App() {
           if (monitoringBeat) beatPosition = Math.min(600, startAt + Math.max(0, difference))
           savedOffset += difference - outputDelay
         }
+        let monitorStart = 0
         device.onstop = () => {
+          const end = startAt + sound.context.currentTime - monitorStart
+          const monitored = (decoded ?? []).filter(clip => clip.track !== 'instrumental'
+            && (clip.offset ?? 0) < end && (clip.offset ?? 0) + clip.buffer.duration > startAt)
+            .map(clip => clip.track)
           release()
           if (pieces.length) {
             const type = device.mimeType || pieces[0].type
             const offset = Math.min(600, Math.max(-2, savedOffset))
             if (interrupted) setRecordingNotice('Saving interrupted take…')
             void upload(captureTrack, new Blob(pieces, {type}), type.includes('mp4') ? 'Microphone Take.m4a' : 'Microphone Take.webm',
-              offset, listenMode, beatPosition, interrupted)
+              offset, listenMode, beatPosition, interrupted, monitored)
           } else {
             setRecordingNotice('The microphone captured no audio. Try another take.')
           }
@@ -509,6 +525,7 @@ function App() {
         recordingStart.current = startAt
         if (decoded) {
           const time = sound.start(decoded, startAt, backing.channels)
+          monitorStart = time
           recordMonitor.current = {time}
         }
         if (document.hidden || inputs.some(track => track.readyState === 'ended')) {
@@ -532,7 +549,7 @@ function App() {
     const base = `/projects/${p.id}`
     const {job} = await api<{job:string}>(base+path,'POST',body)
     for (let i=0;i<210;i++) {
-      if (i) await new Promise(resolve => window.setTimeout(resolve,3000))
+      if (i) await new Promise(resolve => window.setTimeout(resolve,body instanceof FormData && i < 10 ? 350 : 3000))
       const status = await api<{status:string;stage?:string;error?:string;project?:Project}>(base+'/jobs/'+job)
       if (status.status === 'failed') throw new Error(status.error || 'Audio processing failed.')
       if (status.project) return status.project
@@ -740,9 +757,8 @@ function App() {
             }}><option value="speaker">Speaker</option><option value="headphones">Headphones</option></select>
           </label>}
           {captureTrack && arrangement.some(clip => clip.track !== captureTrack && clip.track !== 'instrumental') &&
-            <label className="overdub"><input type="checkbox" checked={overdub && recordingMode === 'headphones'} disabled={recordingMode === 'speaker' || recording || !!busy}
+            <label className="overdub"><input type="checkbox" checked={overdub} disabled={recording || !!busy}
               onChange={event => setOverdub(event.target.checked)}/> Hear other vocals while recording
-              {recordingMode === 'speaker' && <small>Headphones only</small>}
             </label>}
           <div className="capture-copy"><div className="capture-mark"><Mic size={23}/></div><div><h2>{recording ? `Recording ${captureLabel} · ${clock(elapsed)}` : captureLabel || 'Record your vocals'}</h2><p>{recording ? 'Tap Stop to save your take.' : captureTrack ? 'Record or upload audio to this track.' : 'Add a vocal track to start recording.'}</p></div></div>
           <div className="capture-buttons">

@@ -20,15 +20,19 @@ async function run(type, settings, record) {
         const upload = options?.body instanceof FormData && typeof url === 'string' && url.includes('/source/vocal-')
         if (upload) {
           window.uploadFields.push({
-            monitor:options.body.get('monitor'), beatPosition:options.body.get('beat_position'),
+            monitor:options.body.get('monitor'), beatPosition:options.body.get('beat_position'), tracks:options.body.get('monitor_tracks'),
           })
         }
         const response = await fetchResource(url,options)
-        if (!upload || !window.measuredSyncFixture || !response.ok) return response
-        window.measuredSyncFixture = false
-        const project = await response.json()
-        project.sources[project.lanes.at(-1).id].sync = {method:'measured',correction_ms:-35}
-        return new Response(JSON.stringify(project),{status:response.status, headers:response.headers})
+        if (!response.ok || !url.includes('/jobs/') || !(window.measuredSyncFixture || window.noiseFixture)) return response
+        const result = await response.clone().json()
+        const project = result.project
+        if (!project) return response
+        const clip = project.sources[project.lanes.at(-1).id]
+        if (window.measuredSyncFixture) clip.sync = {method:'measured',correction_ms:-35}
+        if (window.noiseFixture) clip.processing.noise_floor_db = -19
+        window.measuredSyncFixture = window.noiseFixture = false
+        return new Response(JSON.stringify(result),{status:response.status, headers:response.headers})
       }
       if (record) {
         window.captureRequests = []
@@ -112,6 +116,9 @@ async function run(type, settings, record) {
       await page.getByRole('button',{name:'Upload',exact:true}).click()
       await (await chooser).setFiles(voice)
     }
+    const cleaned = () => page.waitForResponse(async response =>
+      response.url().includes('/jobs/') && response.request().method()==='GET' &&
+      response.ok() && (await response.json()).status==='complete')
     const recordingRoute = page.getByLabel('Recording mode')
     if (record) {
       assert.equal(await recordingRoute.inputValue(),'speaker')
@@ -133,7 +140,7 @@ async function run(type, settings, record) {
         await page.waitForFunction(()=>document.querySelector('meter')?.value>.005)
         assert.equal(await page.evaluate(()=>window.meterOutput.gain.value),0)
         await page.waitForTimeout(1100)
-        const saved = page.waitForResponse(response => response.url().includes('/source/vocal-') && response.request().method()==='POST')
+        const saved = cleaned()
         if (interrupted) await page.evaluate(()=>window.micTrack.dispatchEvent(new Event('ended')))
         else await page.getByRole('button',{name:'Stop recording'}).click()
         const response = await saved
@@ -144,10 +151,12 @@ async function run(type, settings, record) {
         assert.equal(await page.evaluate(()=>window.captureRequests.at(-1).echoCancellation),monitor==='speaker')
         await page.waitForFunction(()=>window.audioRoutes.slice(-2).join(',')==='playback,auto')
         if (interrupted) await page.getByText(/Recording interrupted/).waitFor()
-        const result = await response.json()
+        const result = (await response.json()).project
         return result.sources[result.lanes[0].id].offset || 0
       }
+      await page.evaluate(()=>{window.noiseFixture = true})
       const before = await capture('headphones')
+      await page.getByText('This take sounds like the beat played out loud. Record in Speaker mode for cleanup.',{exact:true}).waitFor()
       await page.getByRole('button',{name:'Recording settings'}).click()
       await page.getByLabel('Latency (ms)').fill('240')
       await page.getByRole('button',{name:'Save settings'}).click()
@@ -165,10 +174,10 @@ async function run(type, settings, record) {
       assert.equal(await recordingRoute.inputValue(),'speaker')
       assert.equal(await page.evaluate(()=>localStorage.getItem('twnn-recording-mode')),'speaker')
     } else {
-      const saved = page.waitForResponse(response => response.url().includes('/source/vocal-') && response.request().method()==='POST')
+      const saved = cleaned()
       await upload()
       assert.equal((await saved).status(),200)
-      assert.deepEqual(await page.evaluate(()=>window.uploadFields.at(-1)),{monitor:'none',beatPosition:null})
+      assert.deepEqual(await page.evaluate(()=>window.uploadFields.at(-1)),{monitor:'none',beatPosition:null,tracks:null})
     }
     await page.getByRole('button',{name:'Select Verse 1 clip',exact:true}).waitFor()
     const p = await loadProject()
@@ -222,21 +231,23 @@ async function run(type, settings, record) {
       await overdub.check()
       // Keep the headphone preference on while switching routes with an audible verse.
       await recordingRoute.selectOption('speaker')
-      assert.ok(await overdub.isDisabled())
-      assert.ok(!await overdub.isChecked())
-      await page.getByText('Headphones only', {exact:true}).waitFor()
+      assert.ok(await overdub.isEnabled())
+      assert.ok(await overdub.isChecked())
       await page.getByRole('button',{name:'Return to start'}).click()
       const speakerStart = await page.evaluate(()=>window.mixSources.length)
       await page.getByRole('button',{name:'Record',exact:true}).click()
       await page.getByRole('button',{name:'Stop recording'}).waitFor()
       await page.waitForTimeout(1200)
-      const speakerSave = page.waitForResponse(r=>r.url().includes('/source/vocal-') && r.request().method()==='POST')
+      const speakerSave = cleaned()
       await page.getByRole('button',{name:'Stop recording'}).click()
       const speakerResult = await speakerSave
       assert.equal(speakerResult.status(),200)
       const speakerSources = await page.evaluate(start=>window.mixSources.slice(start),speakerStart)
-      assert.equal(speakerSources.length,1,'Speaker must never monitor another vocal')
-      assert.ok(Math.abs(speakerSources[0].duration-(await speakerResult.json()).sources.instrumental.duration)<.05)
+      assert.equal(speakerSources.length,2,'Speaker overdub plays only the beat and verse')
+      const sent = await page.evaluate(()=>window.uploadFields.at(-1))
+      assert.equal(sent.monitor,'speaker')
+      assert.equal(sent.tracks,verse)
+      assert.ok(Math.abs(speakerSources[0].duration-(await speakerResult.json()).project.sources.instrumental.duration)<.05)
       await recordingRoute.selectOption('headphones')
       assert.ok(await overdub.isChecked())
       await page.getByRole('button',{name:'Return to start'}).click()
@@ -250,7 +261,10 @@ async function run(type, settings, record) {
       await page.getByRole('button',{name:'Stop recording'}).click()
       await page.getByRole('button',{name:'Download take'}).waitFor()
       await page.getByRole('button',{name:'Dismiss error'}).click()
+      const retried = cleaned()
       await page.getByRole('button',{name:'Retry save'}).click()
+      await retried
+      assert.equal(await page.evaluate(()=>window.uploadFields.at(-1).tracks),null)
       await page.getByLabel('Active take').waitFor()
       const hook = (await loadProject()).lanes[1].id
       await page.getByLabel('Active take').selectOption((await loadProject()).takes[hook][0].url)

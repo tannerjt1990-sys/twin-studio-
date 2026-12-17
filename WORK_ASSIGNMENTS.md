@@ -75,12 +75,15 @@ Status values: `todo`, `in progress`, `done`, `blocked`. "Device" means a physic
 | C11 | P1 | Update the stale "no doubles" hint | — | Hint lists only working instructions | done | Producer and help text list supported instructions. Frontend build passed. |
 | C12 | P1 | Deploy merged `main` to Railway; health check; record the result | C1–C4, A1–A3 | `/api/health` OK on the live URL | done | Railway deployment 8508687915 succeeded for main at 75bde19. Health returned ok with Supabase. |
 | C13 | P2 | Clip/take UI and data migration for punch-in, loop takes, trim, split, move, undo | A9 | Design agreed before code | todo | |
+| C14 | P1 | Speaker overdubs | Engine v2 | Send only audible vocal IDs | ready for review | Chromium checked verse ID, armed lane exclusion and headphone omission |
+| C15 | P1 | Headphones warning | Engine v2 | Warn above −20 dB | ready for review | Chromium with injected −19 dB result |
+| C16 | P1 | Background vocal cleanup | Engine v2 | Queued uploads, progress and recovery | ready for review | 120 s original verified, four app tests passed |
 
 ## Cross-review
 
 | Change | Author | Reviewer | Result | Date |
 |---|---|---|---|---|
-| | | | | |
+| Engine v2 0eecda8 | Claude | Codex | Approved with application guard 2e36040 for non-finite noise floors. Engine follow-up in ENGINE_CONTRACT.md. | 2026-12-17 |
 
 ## Physical iPhone tests still required
 
